@@ -624,7 +624,7 @@ function createMainWindow() {
     minHeight: 600,
     frame: false,
     show: false,
-    title: '哲启明思 v1.2.0 (2026.11.27) · 哲学典藏阅读与电台',
+    title: '哲启明思 v1.3 (2026.11.29) · 哲学典藏阅读与电台',
     icon: cachedIconPath && fs.existsSync(cachedIconPath) ? cachedIconPath : undefined,
     backgroundColor: readSavedThemeBg(),
     webPreferences: {

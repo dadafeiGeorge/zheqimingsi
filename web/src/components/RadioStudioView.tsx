@@ -6,13 +6,17 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Clock,
   CloudDownload,
   CloudRain,
   Disc3,
   FileText,
   Flame,
+  Folder,
   HardDrive,
+  Heart,
   ListMusic,
   Loader2,
   Mic2,
@@ -42,11 +46,13 @@ import type {
   BookCatalogItem,
   BookMeta,
   ChapterContent,
+  CustomReadingZone,
   HighlightItem,
   RadioQueueItem,
   RadioSettings,
   RadioState,
   TtsCacheStats,
+  UserCollection,
 } from '../types'
 import {
   CURATED_VOICES,
@@ -59,11 +65,15 @@ import {
 import { fetchBookMeta, fetchChapter } from '../services/libraryApi'
 import { getPlatform, notifyToast, registerBackHandler, triggerHaptic } from '../services/platform'
 import { loadAllRadioBookProgress } from '../services/storage'
+import { tx, useUiLang } from '../services/i18n'
 import { resolveChapterFootnotes } from '../utils/inlineHighlights'
 import { QuoteCardModal } from './QuoteCardModal'
 
 interface RadioStudioViewProps {
   books: BookCatalogItem[]
+  favorites: string[]
+  userCollections: UserCollection[]
+  customZones: CustomReadingZone[]
   radio: RadioState
   radioSettings: RadioSettings
   onUpdateRadioSettings: (partial: Partial<RadioSettings>) => void
@@ -99,8 +109,33 @@ const SLEEP_OPTIONS: Array<{ id: string; label: string; desc: string; mins: numb
   { id: 'chapter', label: '播完本章自动关闭', desc: '读完当前章节后自然停播', mins: null, afterChapter: true },
 ]
 
+const RADIO_ZH_CATEGORIES: Array<{ id: string; label: string }> = [
+  { id: '古希腊与近代哲思', label: '古希腊近代' },
+  { id: '德国古典原典', label: '德国古典' },
+  { id: '马克思与批判理论', label: '马哲批判' },
+  { id: '现象学与存在哲学', label: '现象学存在' },
+  { id: '精神分析与后现代', label: '精神后现代' },
+  { id: '张世英哲学全书', label: '张世英全书' },
+  { id: '辞典与术语工具', label: '辞典术语' },
+  { id: '我的导入书架', label: '本地导入' },
+]
+
+const RADIO_EN_CATEGORIES: Array<{ id: string; label: string }> = [
+  { id: '古希腊与近代原典', label: '古希腊近代' },
+  { id: '康德·费希特与谢林', label: '康德·费希特·谢林' },
+  { id: '黑格尔原典与研究', label: '黑格尔全系' },
+  { id: '马克思与批判理论', label: '马哲批判' },
+  { id: '现象学与存在哲学', label: '现象学存在' },
+  { id: '精神分析与后现代', label: '精神后现代' },
+  { id: '辞典与通识百科', label: '辞典百科' },
+  { id: '我的导入书架', label: '本地导入' },
+]
+
 export const RadioStudioView: React.FC<RadioStudioViewProps> = ({
   books,
+  favorites,
+  userCollections,
+  customZones,
   radio,
   radioSettings,
   onUpdateRadioSettings,
@@ -114,6 +149,7 @@ export const RadioStudioView: React.FC<RadioStudioViewProps> = ({
   onSaveHighlight,
   onCancelRadio,
 }) => {
+  const [uiLang] = useUiLang()
   // 桌面端右侧演播室标签
   const [studioTab, setStudioTab] = useState<'teleprompter' | 'voices' | 'mixer' | 'queue'>('teleprompter')
   // 手机端主舞台：黑胶封面 <-> 随声同步字幕 点击切换
@@ -124,6 +160,14 @@ export const RadioStudioView: React.FC<RadioStudioViewProps> = ({
   const [bookPickerQuery, setBookPickerQuery] = useState('')
   const [chapterPickerQuery, setChapterPickerQuery] = useState('')
   const [programSubTab, setProgramSubTab] = useState<'collection' | 'personal'>('collection')
+  const [programZoneId, setProgramZoneId] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('lumen_library_zone_v1')
+      if (saved) return saved
+    } catch {}
+    return 'zh'
+  })
+  const [expandedGroupKeys, setExpandedGroupKeys] = useState<Record<string, boolean>>({})
   const [collectionFilter, setCollectionFilter] = useState('')
   const [expandedBookId, setExpandedBookId] = useState<string | null>(null)
   const [expandedChapterFilter, setExpandedChapterFilter] = useState('')
@@ -206,20 +250,105 @@ export const RadioStudioView: React.FC<RadioStudioViewProps> = ({
     setCollectionFilter('')
   }, [radio.stationId])
 
-  const stationGroups = useMemo(
-    () => getStationBookGroups(books, radio.stationId === 'queue' ? 'current' : radio.stationId, radio.bookId, roamSeed),
-    [books, radio.stationId, radio.bookId, roamSeed]
+  useEffect(() => {
+    if (programZoneId !== 'zh' && programZoneId !== 'en' && !customZones.some((z) => z.id === programZoneId)) {
+      setProgramZoneId('zh')
+    }
+  }, [programZoneId, customZones])
+
+  const bookMap = useMemo(() => new Map(books.map((b) => [b.id, b])), [books])
+  const favoriteSet = useMemo(() => new Set(favorites), [favorites])
+  const zhBooks = useMemo(() => books.filter((b) => b.lang !== 'en'), [books])
+  const enBooks = useMemo(() => books.filter((b) => b.lang === 'en'), [books])
+
+  const activeProgramCustomZone = useMemo(
+    () => (programZoneId !== 'zh' && programZoneId !== 'en' ? customZones.find((z) => z.id === programZoneId) || null : null),
+    [programZoneId, customZones]
   )
 
-  const stationBookCount = useMemo(
-    () => stationGroups.reduce((sum, g) => sum + g.books.length, 0),
-    [stationGroups]
-  )
+  const programZoneBooks = useMemo(() => {
+    if (activeProgramCustomZone) {
+      const idSet = new Set(activeProgramCustomZone.bookIds)
+      return books.filter((b) => idSet.has(b.id))
+    }
+    return programZoneId === 'en' ? enBooks : zhBooks
+  }, [activeProgramCustomZone, programZoneId, books, enBooks, zhBooks])
 
-  const filteredStationGroups = useMemo(() => {
+  // 按与书架完全一致的「分区 -> 收藏/自建合集/学派合集」构建可折叠播单分组
+  const programZoneGroups = useMemo(() => {
+    const groups: Array<{
+      key: string
+      label: string
+      kind: 'fav' | 'custom_col' | 'category' | 'zone_all'
+      books: BookCatalogItem[]
+    }> = []
+
+    const favBooks = programZoneBooks.filter((b) => favoriteSet.has(b.id))
+    if (favBooks.length > 0) {
+      groups.push({ key: `${programZoneId}:fav`, label: '我的收藏', kind: 'fav', books: favBooks })
+    }
+
+    const zoneCols = userCollections.filter(
+      (c) => c.zone === programZoneId || (c.zone === 'all' && programZoneId === 'zh')
+    )
+    for (const col of zoneCols) {
+      const colBooks = col.bookIds
+        .map((id) => bookMap.get(id))
+        .filter((b): b is BookCatalogItem => Boolean(b))
+      if (colBooks.length > 0) {
+        groups.push({ key: `${programZoneId}:col:${col.id}`, label: col.name, kind: 'custom_col', books: colBooks })
+      }
+    }
+
+    if (activeProgramCustomZone) {
+      if (programZoneBooks.length > 0) {
+        groups.push({
+          key: `${programZoneId}:all`,
+          label: `${activeProgramCustomZone.name}全部典籍`,
+          kind: 'zone_all',
+          books: programZoneBooks,
+        })
+      }
+    } else {
+      const defs = programZoneId === 'en' ? RADIO_EN_CATEGORIES : RADIO_ZH_CATEGORIES
+      const groupedIds = new Set<string>()
+      for (const def of defs) {
+        const list = programZoneBooks.filter((b) => b.category === def.id)
+        if (list.length > 0) {
+          list.forEach((b) => groupedIds.add(b.id))
+          groups.push({ key: `${programZoneId}:cat:${def.id}`, label: def.label, kind: 'category', books: list })
+        }
+      }
+      const rest = programZoneBooks.filter((b) => !groupedIds.has(b.id))
+      if (rest.length > 0) {
+        groups.push({ key: `${programZoneId}:cat:other`, label: '其他典藏', kind: 'category', books: rest })
+      }
+    }
+
+    return groups
+  }, [programZoneBooks, programZoneId, favoriteSet, userCollections, bookMap, activeProgramCustomZone])
+
+  // 切换分区或打开节目单时，智能默认展开正在播放书籍所在的合集（未匹配则展开首个合集，其余默认折叠方便速览）
+  useEffect(() => {
+    setExpandedGroupKeys((prev) => {
+      const hasAnyInZone = programZoneGroups.some((g) => g.key in prev)
+      if (hasAnyInZone) return prev
+      const next = { ...prev }
+      const playingGroup = radio.bookId
+        ? programZoneGroups.find((g) => g.books.some((b) => b.id === radio.bookId))
+        : null
+      const defaultOpenKey = playingGroup?.key || programZoneGroups[0]?.key
+      for (const g of programZoneGroups) {
+        next[g.key] = g.key === defaultOpenKey
+      }
+      return next
+    })
+  }, [programZoneGroups, radio.bookId])
+
+  const filteredProgramGroups = useMemo(() => {
     const q = collectionFilter.trim().toLowerCase()
-    if (!q) return stationGroups
-    return stationGroups
+    if (!q) return programZoneGroups
+    return programZoneGroups
       .map((g) => ({
         ...g,
         books: g.books.filter(
@@ -230,7 +359,33 @@ export const RadioStudioView: React.FC<RadioStudioViewProps> = ({
         ),
       }))
       .filter((g) => g.books.length > 0)
-  }, [stationGroups, collectionFilter])
+  }, [programZoneGroups, collectionFilter])
+
+  const allVisibleExpanded =
+    filteredProgramGroups.length > 0 &&
+    filteredProgramGroups.every((g) => Boolean(expandedGroupKeys[g.key]))
+
+  const handleToggleAllGroups = () => {
+    triggerHaptic()
+    const targetOpen = !allVisibleExpanded
+    setExpandedGroupKeys((prev) => {
+      const next = { ...prev }
+      for (const g of filteredProgramGroups) {
+        next[g.key] = targetOpen
+      }
+      return next
+    })
+  }
+
+  const stationGroups = useMemo(
+    () => getStationBookGroups(books, radio.stationId === 'queue' ? 'current' : radio.stationId, radio.bookId, roamSeed),
+    [books, radio.stationId, radio.bookId, roamSeed]
+  )
+
+  const stationBookCount = useMemo(
+    () => stationGroups.reduce((sum, g) => sum + g.books.length, 0),
+    [stationGroups]
+  )
 
   const filteredPickerBooks = useMemo(() => {
     const q = bookPickerQuery.trim().toLowerCase()
@@ -1133,161 +1288,266 @@ export const RadioStudioView: React.FC<RadioStudioViewProps> = ({
 
   const renderQueueContent = (closeSheetOnPlay = false) => (
     <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-      {/* 顶部子模式切换 + 本台检索栏 */}
+      {/* 顶部子模式切换 + 检索 / 折叠控制栏 */}
       <div
-        className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0"
+        className="px-4 py-2.5 border-b space-y-2 shrink-0"
         style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg)' }}
       >
-        <div
-          className="inline-flex p-0.5 rounded-xl border text-[11px]"
-          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
-        >
-          <button
-            onClick={() => setProgramSubTab('collection')}
-            className="px-3 py-1 rounded-lg font-medium transition-colors"
-            style={
-              programSubTab === 'collection'
-                ? { backgroundColor: 'var(--bg-card)', color: 'var(--accent)', boxShadow: '0 1px 4px rgba(0,0,0,0.08)' }
-                : { color: 'var(--text-secondary)' }
-            }
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            className="inline-flex p-0.5 rounded-xl border text-[11px]"
+            style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
           >
-            本台合集 ({stationBookCount})
-          </button>
-          <button
-            onClick={() => setProgramSubTab('personal')}
-            className="px-3 py-1 rounded-lg font-medium transition-colors"
-            style={
-              programSubTab === 'personal'
-                ? { backgroundColor: 'var(--bg-card)', color: 'var(--accent)', boxShadow: '0 1px 4px rgba(0,0,0,0.08)' }
-                : { color: 'var(--text-secondary)' }
-            }
-          >
-            私人播单 ({queue.length})
-          </button>
-        </div>
-
-        {programSubTab === 'collection' ? (
-          <div className="flex items-center gap-1.5 flex-1 justify-end min-w-[140px]">
-            <div
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs flex-1 max-w-[210px]"
-              style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
+            <button
+              onClick={() => {
+                triggerHaptic()
+                setProgramSubTab('collection')
+              }}
+              className="px-3 py-1 rounded-lg font-medium transition-colors"
+              style={
+                programSubTab === 'collection'
+                  ? { backgroundColor: 'var(--bg-card)', color: 'var(--accent)', boxShadow: '0 1px 4px rgba(0,0,0,0.08)' }
+                  : { color: 'var(--text-secondary)' }
+              }
             >
-              <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
-              <input
-                type="text"
-                value={collectionFilter}
-                onChange={(e) => setCollectionFilter(e.target.value)}
-                placeholder="筛选本台书目…"
-                className="bg-transparent outline-none w-full text-xs"
-                style={{ color: 'var(--text)' }}
-              />
-              {collectionFilter && (
-                <button onClick={() => setCollectionFilter('')} className="hover:opacity-70">
-                  <X className="w-3 h-3" style={{ color: 'var(--text-muted)' }} />
+              {tx(uiLang, '分区播单', 'Zones')} ({programZoneBooks.length})
+            </button>
+            <button
+              onClick={() => {
+                triggerHaptic()
+                setProgramSubTab('personal')
+              }}
+              className="px-3 py-1 rounded-lg font-medium transition-colors"
+              style={
+                programSubTab === 'personal'
+                  ? { backgroundColor: 'var(--bg-card)', color: 'var(--accent)', boxShadow: '0 1px 4px rgba(0,0,0,0.08)' }
+                  : { color: 'var(--text-secondary)' }
+              }
+            >
+              {tx(uiLang, '私人播单', 'Queue')} ({queue.length})
+            </button>
+          </div>
+
+          {programSubTab === 'collection' ? (
+            <div className="flex items-center gap-1.5 flex-1 justify-end min-w-[130px]">
+              <div
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs flex-1 max-w-[190px]"
+                style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
+              >
+                <Search className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                <input
+                  type="text"
+                  value={collectionFilter}
+                  onChange={(e) => setCollectionFilter(e.target.value)}
+                  placeholder="筛选书目或合集…"
+                  className="bg-transparent outline-none w-full text-xs"
+                  style={{ color: 'var(--text)' }}
+                />
+                {collectionFilter && (
+                  <button onClick={() => setCollectionFilter('')} className="hover:opacity-70">
+                    <X className="w-3 h-3" style={{ color: 'var(--text-muted)' }} />
+                  </button>
+                )}
+              </div>
+
+              {filteredProgramGroups.length > 0 && !collectionFilter.trim() && (
+                <button
+                  onClick={handleToggleAllGroups}
+                  className="px-2 py-1.5 rounded-xl border text-[11px] flex items-center gap-1 active:scale-95 shrink-0"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-secondary)',
+                  }}
+                  title={allVisibleExpanded ? '全部折叠合集' : '全部展开合集'}
+                >
+                  {allVisibleExpanded ? (
+                    <ChevronsDownUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronsUpDown className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">{allVisibleExpanded ? '全折' : '全展'}</span>
+                </button>
+              )}
+
+              {radio.stationId === 'roam' && (
+                <button
+                  onClick={() => {
+                    const nextSeed = radioEngine.reshuffleRoam()
+                    setRoamSeed(nextSeed)
+                    notifyToast('已重新洗牌漫游待播序列')
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl border text-[11px] flex items-center gap-1 hover:opacity-80 shrink-0"
+                  style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)', color: 'var(--accent)' }}
+                >
+                  <Shuffle className="w-3 h-3" />
+                  <span>洗牌</span>
                 </button>
               )}
             </div>
-            {radio.stationId === 'roam' && (
+          ) : (
+            queue.length > 0 && (
               <button
                 onClick={() => {
-                  const nextSeed = radioEngine.reshuffleRoam()
-                  setRoamSeed(nextSeed)
-                  notifyToast('已重新洗牌漫游待播序列')
+                  onClearQueue()
+                  notifyToast('已清空私人播单')
                 }}
-                className="px-2.5 py-1.5 rounded-xl border text-[11px] flex items-center gap-1 hover:opacity-80 shrink-0"
-                style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)', color: 'var(--accent)' }}
+                className="text-[11px] px-2.5 py-1 rounded-xl border hover:text-red-500 transition-colors"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
               >
-                <Shuffle className="w-3 h-3" />
-                <span>洗牌</span>
+                清空播单
               </button>
-            )}
+            )
+          )}
+        </div>
+
+        {/* 与书架完全同步的阅读区切换栏（中文书架 / 英文原典 / 自定义阅读区） */}
+        {programSubTab === 'collection' && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            {[
+              { id: 'zh', label: tx(uiLang, '中文书架', 'Chinese'), count: zhBooks.length },
+              { id: 'en', label: tx(uiLang, '英文原典', 'English'), count: enBooks.length },
+              ...customZones.map((cz) => ({
+                id: cz.id,
+                label: cz.name,
+                count: cz.bookIds.filter((id) => bookMap.has(id)).length,
+              })),
+            ].map((z) => {
+              const active = programZoneId === z.id
+              return (
+                <button
+                  key={z.id}
+                  onClick={() => {
+                    triggerHaptic()
+                    setProgramZoneId(z.id)
+                  }}
+                  className="px-3 py-1 rounded-full text-[11.5px] font-medium whitespace-nowrap border transition-all active:scale-95 shrink-0 flex items-center gap-1"
+                  style={
+                    active
+                      ? { backgroundColor: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)' }
+                      : { backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', borderColor: 'var(--border)' }
+                  }
+                >
+                  <span>{z.label}</span>
+                  <span className="text-[10px] font-mono opacity-80">{z.count}</span>
+                </button>
+              )
+            })}
           </div>
-        ) : (
-          queue.length > 0 && (
-            <button
-              onClick={() => {
-                onClearQueue()
-                notifyToast('已清空私人播单')
-              }}
-              className="text-[11px] px-2.5 py-1 rounded-xl border hover:text-red-500 transition-colors"
-              style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
-            >
-              清空播单
-            </button>
-          )
         )}
       </div>
 
       {/* 主体滚动区 */}
       {programSubTab === 'collection' ? (
-        <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 space-y-4">
-          {filteredStationGroups.length === 0 ? (
+        <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 space-y-2.5">
+          {filteredProgramGroups.length === 0 ? (
             <div className="py-12 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-              当前频道内未找到匹配「{collectionFilter}」的书目
+              {collectionFilter.trim()
+                ? `当前阅读区内未找到匹配「${collectionFilter}」的书目`
+                : '该阅读区暂无可播送典籍'}
             </div>
           ) : (
-            filteredStationGroups.map((group) => (
-              <div key={group.label} className="space-y-1.5">
-                <div className="flex items-center justify-between px-1">
-                  <span className="text-[11px] font-bold tracking-wider" style={{ color: currentStation.accent }}>
-                    {group.label}
-                  </span>
-                  <span className="text-[10px] font-mono" style={{ color: 'var(--text-muted)' }}>
-                    {group.books.length} 册
-                  </span>
-                </div>
-
-                <div className="space-y-1.5">
-                  {group.books.map((book) => {
-                    const isCurrentBook = radio.bookId === book.id
-                    const isExpanded = expandedBookId === book.id
-                    const cachedMeta = metaCache[book.id]
-                    const isLoadingMeta = loadingMetaId === book.id
-                    const visibleChapters = cachedMeta
-                      ? cachedMeta.chapters.filter((ch) => {
-                          if (hideFrontMatterInList && ch.isFrontMatter) return false
-                          const cq = expandedChapterFilter.trim().toLowerCase()
-                          if (cq && !ch.title.toLowerCase().includes(cq)) return false
-                          return true
-                        })
-                      : []
-
-                    return (
-                      <div
-                        key={book.id}
-                        className="rounded-xl border overflow-hidden transition-all"
-                        style={{
-                          backgroundColor: isCurrentBook ? 'var(--tts-active-bg)' : 'var(--bg)',
-                          borderColor: isCurrentBook ? currentStation.accent : 'var(--border)',
-                        }}
+            filteredProgramGroups.map((group) => {
+              const isGroupOpen = Boolean(collectionFilter.trim()) || Boolean(expandedGroupKeys[group.key])
+              const hasCurrentBookInGroup = Boolean(radio.bookId && group.books.some((b) => b.id === radio.bookId))
+              return (
+                <div
+                  key={group.key}
+                  className="rounded-2xl border overflow-hidden"
+                  style={{ backgroundColor: 'var(--bg-card)', borderColor: hasCurrentBookInGroup ? currentStation.accent : 'var(--border)' }}
+                >
+                  {/* 可一键快速折叠/展开的合集头栏 */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic()
+                      setExpandedGroupKeys((prev) => ({ ...prev, [group.key]: !isGroupOpen }))
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left active:opacity-80 select-none"
+                    style={{ backgroundColor: isGroupOpen ? 'var(--bg-elevated)' : 'var(--bg-card)' }}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        {isGroupOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                      </span>
+                      {group.kind === 'fav' ? (
+                        <Heart className="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0" />
+                      ) : group.kind === 'custom_col' ? (
+                        <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--gold)' }} />
+                      ) : null}
+                      <span
+                        className="font-serif font-bold text-[13px] truncate"
+                        style={{ color: hasCurrentBookInGroup ? currentStation.accent : 'var(--text)' }}
                       >
-                        <div
-                          onClick={() => handleToggleExpandBook(book.id)}
-                          className="px-3 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer hover:opacity-95 select-none"
-                        >
-                          <div className="flex items-center gap-2 min-w-0 flex-1">
-                            <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
-                              {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-serif font-bold text-xs truncate">{book.title}</span>
-                                {isCurrentBook && (
-                                  <span
-                                    className="text-[9px] px-1.5 py-0.5 rounded-full font-semibold shrink-0 text-white"
-                                    style={{ backgroundColor: currentStation.accent }}
-                                  >
-                                    {isPlaying ? '播送中' : '当前'}
-                                  </span>
-                                )}
+                        {group.label}
+                      </span>
+                      {hasCurrentBookInGroup && (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: currentStation.accent }}
+                        />
+                      )}
+                    </div>
+                    <span
+                      className="text-[11px] font-mono px-2 py-0.5 rounded-full shrink-0"
+                      style={{ backgroundColor: 'var(--bg)', color: 'var(--text-muted)' }}
+                    >
+                      {group.books.length} 册
+                    </span>
+                  </button>
+
+                  {isGroupOpen && (
+                    <div className="p-2.5 space-y-1.5 border-t" style={{ borderColor: 'var(--border)' }}>
+                      {group.books.map((book) => {
+                        const isCurrentBook = radio.bookId === book.id
+                        const isExpanded = expandedBookId === book.id
+                        const cachedMeta = metaCache[book.id]
+                        const isLoadingMeta = loadingMetaId === book.id
+                        const visibleChapters = cachedMeta
+                          ? cachedMeta.chapters.filter((ch) => {
+                              if (hideFrontMatterInList && ch.isFrontMatter) return false
+                              const cq = expandedChapterFilter.trim().toLowerCase()
+                              if (cq && !ch.title.toLowerCase().includes(cq)) return false
+                              return true
+                            })
+                          : []
+
+                        return (
+                          <div
+                            key={`${group.key}_${book.id}`}
+                            className="rounded-xl border overflow-hidden transition-all"
+                            style={{
+                              backgroundColor: isCurrentBook ? 'var(--tts-active-bg)' : 'var(--bg)',
+                              borderColor: isCurrentBook ? currentStation.accent : 'var(--border)',
+                            }}
+                          >
+                            <div
+                              onClick={() => handleToggleExpandBook(book.id)}
+                              className="px-3 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer hover:opacity-95 select-none"
+                            >
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                <span className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+                                  {isExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-serif font-bold text-xs truncate">{book.title}</span>
+                                    {isCurrentBook && (
+                                      <span
+                                        className="text-[9px] px-1.5 py-0.5 rounded-full font-semibold shrink-0 text-white"
+                                        style={{ backgroundColor: currentStation.accent }}
+                                      >
+                                        {isPlaying ? '播送中' : '当前'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] truncate mt-0.5 flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
+                                    <span>{book.author}</span>
+                                    <span>·</span>
+                                    <span>{book.chapterCount} 章</span>
+                                  </div>
+                                </div>
                               </div>
-                              <div className="text-[10px] truncate mt-0.5 flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
-                                <span>{book.author}</span>
-                                <span>·</span>
-                                <span>{book.chapterCount} 章</span>
-                              </div>
-                            </div>
-                          </div>
 
                               <button
                                 onClick={(e) => {
@@ -1311,119 +1571,128 @@ export const RadioStudioView: React.FC<RadioStudioViewProps> = ({
                                 <Play className="w-3 h-3 fill-current" />
                                 <span>{radioBookProgressMap[book.id] ? '续播' : '播送'}</span>
                               </button>
-                        </div>
+                            </div>
 
-                        {isExpanded && (
-                          <div
-                            className="border-t px-3 py-2.5 space-y-2"
-                            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-card)' }}
-                          >
-                            {isLoadingMeta ? (
-                              <div className="py-4 flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                <span>展开章节目录…</span>
-                              </div>
-                            ) : cachedMeta ? (
-                              <>
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                  {cachedMeta.chapters.length > 10 ? (
-                                    <div
-                                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] flex-1 min-w-[140px]"
-                                      style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
-                                    >
-                                      <Search className="w-3 h-3 shrink-0" style={{ color: 'var(--text-muted)' }} />
-                                      <input
-                                        type="text"
-                                        value={expandedChapterFilter}
-                                        onChange={(e) => setExpandedChapterFilter(e.target.value)}
-                                        placeholder={`筛选 ${cachedMeta.chapterCount} 章…`}
-                                        className="bg-transparent outline-none w-full"
-                                        style={{ color: 'var(--text)' }}
-                                      />
-                                    </div>
-                                  ) : (
-                                    <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                                      点击章节立即播报，点 + 加入私人播单
-                                    </span>
-                                  )}
-
-                                  <label className="flex items-center gap-1 text-[10px] cursor-pointer select-none shrink-0" style={{ color: 'var(--text-secondary)' }}>
-                                    <input
-                                      type="checkbox"
-                                      checked={hideFrontMatterInList}
-                                      onChange={(e) => setHideFrontMatterInList(e.target.checked)}
-                                      className="accent-[var(--accent)]"
-                                    />
-                                    <span>隐藏扉页</span>
-                                  </label>
-                                </div>
-
-                                <div className="max-h-56 overflow-y-auto overscroll-contain space-y-1 pr-0.5">
-                                  {visibleChapters.map((ch) => {
-                                    const activeCh = isCurrentBook && radio.chapterIndex === ch.index
-                                    const inPersonal = queueKeySet.has(`${book.id}#${ch.index}`)
-                                    return (
-                                      <div
-                                        key={ch.index}
-                                        onClick={() => {
-                                          triggerHaptic()
-                                          const stTarget = radio.stationId === 'queue' ? 'current' : radio.stationId
-                                          radioEngine.playChapter(book.id, ch.index, 0, stTarget, { allowFrontMatter: true })
-                                          if (closeSheetOnPlay) setActiveSheet(null)
-                                        }}
-                                        className="px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 cursor-pointer transition-colors hover:opacity-90"
-                                        style={
-                                          activeCh
-                                            ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', fontWeight: 600 }
-                                            : { backgroundColor: 'var(--bg)', color: 'var(--text)' }
-                                        }
-                                      >
-                                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                                          <span className="text-[10px] font-mono w-5 text-right shrink-0 opacity-65">
-                                            {ch.index + 1}.
-                                          </span>
-                                          <span className="text-xs truncate">{ch.title}</span>
-                                        </div>
-                                        <button
-                                          onClick={(e) => {
-                                            e.stopPropagation()
-                                            if (inPersonal) {
-                                              notifyToast('该章节已在私人播单中')
-                                              return
-                                            }
-                                            onAddToQueue({
-                                              id: `q_${book.id}_${ch.index}_${Date.now().toString(36)}`,
-                                              bookId: book.id,
-                                              bookTitle: book.title,
-                                              author: book.author,
-                                              chapterIndex: ch.index,
-                                              chapterTitle: ch.title,
-                                            })
-                                            notifyToast(`已加入私人播单：${ch.title}`)
-                                          }}
-                                          className="w-7 h-7 rounded-lg flex items-center justify-center border shrink-0"
-                                          style={
-                                            inPersonal
-                                              ? { backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
-                                              : { backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }
-                                          }
+                            {isExpanded && (
+                              <div
+                                className="border-t px-3 py-2.5 space-y-2"
+                                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-card)' }}
+                              >
+                                {isLoadingMeta ? (
+                                  <div className="py-4 flex items-center justify-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    <span>展开章节目录…</span>
+                                  </div>
+                                ) : cachedMeta ? (
+                                  <>
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      {cachedMeta.chapters.length > 10 ? (
+                                        <div
+                                          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] flex-1 min-w-[140px]"
+                                          style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
                                         >
-                                          {inPersonal ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-                                        </button>
-                                      </div>
-                                    )
-                                  })}
-                                </div>
-                              </>
-                            ) : null}
+                                          <Search className="w-3 h-3 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                                          <input
+                                            type="text"
+                                            value={expandedChapterFilter}
+                                            onChange={(e) => setExpandedChapterFilter(e.target.value)}
+                                            placeholder={`筛选 ${cachedMeta.chapterCount} 章…`}
+                                            className="bg-transparent outline-none w-full"
+                                            style={{ color: 'var(--text)' }}
+                                          />
+                                        </div>
+                                      ) : (
+                                        <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                                          点击章节立即播报，点 + / ✓ 加入或取消私人播单
+                                        </span>
+                                      )}
+
+                                      <label className="flex items-center gap-1 text-[10px] cursor-pointer select-none shrink-0" style={{ color: 'var(--text-secondary)' }}>
+                                        <input
+                                          type="checkbox"
+                                          checked={hideFrontMatterInList}
+                                          onChange={(e) => setHideFrontMatterInList(e.target.checked)}
+                                          className="accent-[var(--accent)]"
+                                        />
+                                        <span>隐藏扉页</span>
+                                      </label>
+                                    </div>
+
+                                    <div className="max-h-56 overflow-y-auto overscroll-contain space-y-1 pr-0.5">
+                                      {visibleChapters.map((ch) => {
+                                        const activeCh = isCurrentBook && radio.chapterIndex === ch.index
+                                        const existingQueueItem = queue.find(
+                                          (q) => q.bookId === book.id && q.chapterIndex === ch.index
+                                        )
+                                        const inPersonal = Boolean(existingQueueItem)
+                                        return (
+                                          <div
+                                            key={ch.index}
+                                            onClick={() => {
+                                              triggerHaptic()
+                                              const stTarget = radio.stationId === 'queue' ? 'current' : radio.stationId
+                                              radioEngine.playChapter(book.id, ch.index, 0, stTarget, { allowFrontMatter: true })
+                                              if (closeSheetOnPlay) setActiveSheet(null)
+                                            }}
+                                            className="px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 cursor-pointer transition-colors hover:opacity-90"
+                                            style={
+                                              activeCh
+                                                ? { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', fontWeight: 600 }
+                                                : { backgroundColor: 'var(--bg)', color: 'var(--text)' }
+                                            }
+                                          >
+                                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                                              <span className="text-[10px] font-mono w-5 text-right shrink-0 opacity-65">
+                                                {ch.index + 1}.
+                                              </span>
+                                              <span className="text-xs truncate">{ch.title}</span>
+                                            </div>
+                                            <button
+                                              onClick={(e) => {
+                                                e.stopPropagation()
+                                                triggerHaptic()
+                                                if (existingQueueItem) {
+                                                  onRemoveQueueItem(existingQueueItem.id)
+                                                  notifyToast(`已从私人播单移除：${ch.title}`)
+                                                  return
+                                                }
+                                                onAddToQueue({
+                                                  id: `q_${book.id}_${ch.index}_${Date.now().toString(36)}`,
+                                                  bookId: book.id,
+                                                  bookTitle: book.title,
+                                                  author: book.author,
+                                                  chapterIndex: ch.index,
+                                                  chapterTitle: ch.title,
+                                                })
+                                                notifyToast(`已加入私人播单：${ch.title}`)
+                                              }}
+                                              className="w-7 h-7 rounded-lg flex items-center justify-center border shrink-0 active:scale-90 transition-transform"
+                                              style={
+                                                inPersonal
+                                                  ? { backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
+                                                  : { backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }
+                                              }
+                                              title={inPersonal ? '点击从私人播单移除' : '加入私人播单'}
+                                              aria-label={inPersonal ? '从私人播单移除' : '加入私人播单'}
+                                            >
+                                              {inPersonal ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                                            </button>
+                                          </div>
+                                        )
+                                      })}
+                                    </div>
+                                  </>
+                                ) : null}
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    )
-                  })}
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))
+              )
+            })
           )}
         </div>
       ) : (

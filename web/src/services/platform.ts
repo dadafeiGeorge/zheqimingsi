@@ -50,6 +50,7 @@ declare global {
       ttsGetSystemEngineName?: () => string
       saveImageBase64: (base64Png: string, fileName: string) => boolean
       saveTextFile?: (content: string, fileName: string, mimeType: string) => string
+      openExternalUrl?: (url: string) => boolean
       showToast: (msg: string) => void
       httpRequest?: (reqId: string, payloadJson: string) => void
       httpStreamStart?: (reqId: string, payloadJson: string) => void
@@ -442,6 +443,51 @@ export function triggerHaptic() {
   try {
     window.AndroidBridge?.hapticTick()
   } catch {}
+}
+
+export function openExternalUrl(url: string) {
+  if (!url) return
+  try {
+    if (getPlatform() === 'android' && window.AndroidBridge?.openExternalUrl) {
+      window.AndroidBridge.openExternalUrl(url)
+      return
+    }
+    if (getPlatform() === 'electron' && window.electronAPI?.openExternal) {
+      window.electronAPI.openExternal(url)
+      return
+    }
+    window.open(url, '_blank', 'noopener,noreferrer')
+  } catch {
+    try {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    } catch {}
+  }
+}
+
+// ---------- 运行时启动诊断日志捕获 ----------
+const runtimeDiagnosticLogs: string[] = []
+
+function pushDiagnosticLog(level: string, msg: string) {
+  const ts = new Date().toISOString()
+  runtimeDiagnosticLogs.push(`[${ts}] [${level}] ${msg}`)
+  if (runtimeDiagnosticLogs.length > 60) {
+    runtimeDiagnosticLogs.splice(0, runtimeDiagnosticLogs.length - 60)
+  }
+}
+
+if (typeof window !== 'undefined') {
+  pushDiagnosticLog('BOOT', `init platform=${window.AndroidBridge ? 'android' : window.electronAPI ? 'electron' : 'web'} viewport=${window.innerWidth}x${window.innerHeight}`)
+  window.addEventListener('error', (ev) => {
+    pushDiagnosticLog('ERROR', `${ev.message || 'UnknownError'} @ ${ev.filename || ''}:${ev.lineno || 0}`)
+  })
+  window.addEventListener('unhandledrejection', (ev) => {
+    const reason = ev.reason instanceof Error ? ev.reason.message : String(ev.reason || 'UnhandledRejection')
+    pushDiagnosticLog('PROMISE', reason)
+  })
+}
+
+export function getRuntimeDiagnosticLogs(): string[] {
+  return [...runtimeDiagnosticLogs]
 }
 
 // ---------- 全局统一悬浮 Toast 系统 ----------

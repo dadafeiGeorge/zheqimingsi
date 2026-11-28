@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BookmarkCheck, Library, Radio, Sparkles } from 'lucide-react'
+import { BookmarkCheck, Library, Radio, Settings, Sparkles } from 'lucide-react'
 import type {
   AiConversation,
   AiSettings,
   AppTab,
   BookCatalogItem,
   BookmarkItem,
+  CustomReadingZone,
   HighlightItem,
   RadioQueueItem,
   RadioSettings,
@@ -18,6 +19,7 @@ import type {
 } from './types'
 import { fetchCatalog, getInitialCatalogSync } from './services/libraryApi'
 import { radioEngine } from './services/radioEngine'
+import { tx, useUiLang } from './services/i18n'
 import {
   dispatchRegisteredBackHandlers,
   getPlatform,
@@ -32,6 +34,7 @@ import {
   loadAiSettings,
   loadAllProgress,
   loadBookmarks,
+  loadCustomZones,
   loadFavorites,
   loadHighlights,
   loadRadioQueue,
@@ -43,6 +46,7 @@ import {
   saveAiConversations,
   saveAiSettings,
   saveBookmarks,
+  saveCustomZones,
   saveFavorites,
   saveHighlights,
   saveRadioQueue,
@@ -55,12 +59,14 @@ import { LibraryView } from './components/LibraryView'
 import { ReaderView } from './components/ReaderView'
 import { RadioStudioView } from './components/RadioStudioView'
 import { NotesHubView } from './components/NotesHubView'
+import { SettingsView } from './components/SettingsView'
 import { MiniRadioDock } from './components/MiniRadioDock'
 import { AiAssistantPanel } from './components/AiAssistantPanel'
 import { AiSettingsModal } from './components/AiSettingsModal'
 import { TranslationSettingsModal } from './components/TranslationSettingsModal'
 
 export default function App() {
+  const [uiLang] = useUiLang()
   const [activeTab, setActiveTab] = useState<AppTab>('library')
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
@@ -76,6 +82,7 @@ export default function App() {
   const [progressMap, setProgressMap] = useState<Record<string, ReadingProgress>>(() => loadAllProgress())
   const [favorites, setFavorites] = useState<string[]>(() => loadFavorites())
   const [userCollections, setUserCollections] = useState<UserCollection[]>(() => loadUserCollections())
+  const [customZones, setCustomZones] = useState<CustomReadingZone[]>(() => loadCustomZones())
   const [highlights, setHighlights] = useState<HighlightItem[]>(() => loadHighlights())
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>(() => loadBookmarks())
   const [radioQueue, setRadioQueue] = useState<RadioQueueItem[]>(() => loadRadioQueue())
@@ -398,6 +405,7 @@ export default function App() {
     setProgressMap(loadAllProgress())
     setFavorites(loadFavorites())
     setUserCollections(loadUserCollections())
+    setCustomZones(loadCustomZones())
     setHighlights(loadHighlights())
     setBookmarks(loadBookmarks())
     setRadioQueue(loadRadioQueue())
@@ -414,6 +422,11 @@ export default function App() {
   const handleSaveUserCollections = (next: UserCollection[]) => {
     setUserCollections(next)
     saveUserCollections(next)
+  }
+
+  const handleSaveCustomZones = (next: CustomReadingZone[]) => {
+    setCustomZones(next)
+    saveCustomZones(next)
   }
 
   const handlePlayBookRadio = (bookId: string, chapterIndex?: number, blockIndex = 0) => {
@@ -548,14 +561,16 @@ export default function App() {
     saveRadioQueue([])
   }
 
-  // 手机端/APK 进入阅读页后交由阅读器原生沉浸模式接管全屏阅读区
-  const isMobileImmersiveReader = activeTab === 'reader' && (getPlatform() === 'android' || isCompactViewport)
+  // 手机端/APK 进入阅读页后交由阅读器原生沉浸模式接管全屏阅读区；AI 页自带顶栏，手机端隐藏全局标题栏避免双顶栏拥挤
+  const isMobileViewport = getPlatform() === 'android' || isCompactViewport
+  const isMobileImmersiveReader = activeTab === 'reader' && isMobileViewport
   const hideChrome = (activeTab === 'reader' && isFullscreen) || isMobileImmersiveReader
+  const hideTitleBar = hideChrome || (activeTab === 'ai' && isMobileViewport)
   const hasQuickReadableBook = Boolean(readerTarget || mostRecentProgress || books.length > 0)
 
   return (
     <div className="h-full w-full flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}>
-      {!hideChrome && (
+      {!hideTitleBar && (
         <TitleBar
           activeTab={activeTab}
           onSelectTab={handleSelectTab}
@@ -595,8 +610,10 @@ export default function App() {
                 progressMap={progressMap}
                 favorites={favorites}
                 userCollections={userCollections}
+                customZones={customZones}
                 onToggleFavorite={handleToggleFavorite}
                 onSaveUserCollections={handleSaveUserCollections}
+                onSaveCustomZones={handleSaveCustomZones}
                 onOpenBook={handleOpenBook}
                 onPlayBookRadio={(id, ch) => handlePlayBookRadio(id, ch, 0)}
                 onLaunchRoamRadio={() => {
@@ -654,6 +671,9 @@ export default function App() {
             {activeTab === 'radio' && (
               <RadioStudioView
                 books={books}
+                favorites={favorites}
+                userCollections={userCollections}
+                customZones={customZones}
                 radio={radio}
                 radioSettings={radioSettings}
                 onUpdateRadioSettings={handleUpdateRadioSettings}
@@ -686,13 +706,40 @@ export default function App() {
 
             {activeTab === 'notes' && (
               <NotesHubView
+                books={books}
+                progressMap={progressMap}
+                favorites={favorites}
                 highlights={highlights}
                 bookmarks={bookmarks}
                 stats={stats}
                 onDeleteHighlight={handleDeleteHighlight}
                 onDeleteBookmark={handleDeleteBookmark}
                 onJumpTo={handleOpenBook}
+                onPlayBookRadio={(id, ch) => handlePlayBookRadio(id, ch, 0)}
                 onDataImported={handleDataImported}
+              />
+            )}
+
+            {activeTab === 'settings' && (
+              <SettingsView
+                settings={settings}
+                onUpdateSettings={handleUpdateSettings}
+                onResetSettings={handleResetSettings}
+                radioSettings={radioSettings}
+                aiSettings={aiSettings}
+                translationSettings={translationSettings}
+                books={books}
+                progressMap={progressMap}
+                highlights={highlights}
+                bookmarks={bookmarks}
+                userCollections={userCollections}
+                customZones={customZones}
+                stats={stats}
+                onOpenAiSettings={() => setShowAiSettings(true)}
+                onOpenTranslationSettings={() => setShowTranslationSettings(true)}
+                onOpenRadioTab={() => navigateToTab('radio')}
+                onDataImported={handleDataImported}
+                onLibraryChanged={refreshCatalog}
               />
             )}
           </>
@@ -715,18 +762,19 @@ export default function App() {
         )}
       </main>
 
-      {/* 移动端底部导航栏（4 入口：书馆 / 电台 / AI / 笔记） */}
+      {/* 移动端底部导航栏（5 入口：书馆 / 电台 / AI / 笔记 / 设置） */}
       {!hideChrome && (
         <nav
-          className="md:hidden shrink-0 border-t safe-bottom grid grid-cols-4 z-30 select-none"
+          className="md:hidden shrink-0 border-t safe-bottom grid grid-cols-5 z-30 select-none"
           style={{ backgroundColor: 'var(--bg-glass)', borderColor: 'var(--border)', backdropFilter: 'blur(20px)' }}
         >
           {(
             [
-              ['library', '书馆', <Library className="w-5 h-5" />],
-              ['radio', '电台', <Radio className="w-5 h-5" />],
+              ['library', tx(uiLang, '书馆', 'Library'), <Library className="w-5 h-5" />],
+              ['radio', tx(uiLang, '电台', 'Radio'), <Radio className="w-5 h-5" />],
               ['ai', 'AI', <Sparkles className="w-5 h-5" />],
-              ['notes', '笔记', <BookmarkCheck className="w-5 h-5" />],
+              ['notes', tx(uiLang, '笔记', 'Notes'), <BookmarkCheck className="w-5 h-5" />],
+              ['settings', tx(uiLang, '设置', 'Settings'), <Settings className="w-5 h-5" />],
             ] as const
           ).map(([id, label, icon]) => {
             const active = activeTab === id
@@ -737,11 +785,11 @@ export default function App() {
                   triggerHaptic()
                   handleSelectTab(id)
                 }}
-                className="h-[54px] flex flex-col items-center justify-center gap-0.5 text-[10.5px] font-medium relative transition-transform active:scale-95"
+                className="h-[54px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium relative transition-transform active:scale-95"
                 style={{ color: active ? 'var(--accent)' : 'var(--text-secondary)' }}
               >
                 <span
-                  className="px-3 py-1 rounded-full flex items-center justify-center transition-colors"
+                  className="px-2.5 py-1 rounded-full flex items-center justify-center transition-colors"
                   style={active ? { backgroundColor: 'var(--accent-soft)' } : undefined}
                 >
                   {icon}
@@ -749,7 +797,7 @@ export default function App() {
                 <span className={active ? 'font-semibold' : ''}>{label}</span>
                 {id === 'radio' && isRadioPlaying && (
                   <span
-                    className="absolute top-1.5 right-[27%] w-2 h-2 rounded-full animate-pulse"
+                    className="absolute top-1.5 right-[24%] w-2 h-2 rounded-full animate-pulse"
                     style={{ backgroundColor: 'var(--accent)' }}
                   />
                 )}

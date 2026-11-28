@@ -4,7 +4,7 @@ export type ReadMode = 'scroll' | 'page'
 export type HighlightColor = 'sky' | 'rose' | 'emerald' | 'indigo' | 'amber'
 export type HighlightStyle = 'highlight' | 'underline'
 export type AmbientSoundId = 'none' | 'rain' | 'fireplace' | 'brown' | 'vinyl'
-export type AppTab = 'library' | 'reader' | 'radio' | 'ai' | 'notes'
+export type AppTab = 'library' | 'reader' | 'radio' | 'ai' | 'notes' | 'settings'
 
 export type TranslationEngineId =
   | 'bing_web'
@@ -77,7 +77,15 @@ export interface AiConversation {
 }
 
 export type BookLang = 'zh' | 'en'
-export type CollectionZone = 'zh' | 'en' | 'all'
+export type CollectionZone = 'zh' | 'en' | 'all' | (string & {})
+
+export interface CustomReadingZone {
+  id: string
+  name: string
+  bookIds: string[]
+  createdAt: number
+  updatedAt: number
+}
 
 export interface UserCollection {
   id: string

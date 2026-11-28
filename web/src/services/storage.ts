@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { getUiLang, setUiLang } from './i18n'
 import type {
   AiConversation,
   AiSettings,
@@ -7,6 +8,7 @@ import type {
   BookOverride,
   BookmarkItem,
   ChapterContent,
+  CustomReadingZone,
   HighlightItem,
   HighlightStyle,
   RadioCheckpoint,
@@ -31,6 +33,7 @@ const KEYS = {
   stats: 'lumen_study_stats_v1',
   favorites: 'lumen_favorite_books_v1',
   userCollections: 'lumen_user_collections_v1',
+  customZones: 'lumen_custom_zones_v1',
   seeded647Collection: 'lumen_seeded_647_col_v1',
   bookOverrides: 'lumen_book_overrides_v1',
   deletedBooks: 'lumen_deleted_books_v1',
@@ -270,7 +273,10 @@ export function loadUserCollections(): UserCollection[] {
         .map((c) => ({
           id: c.id,
           name: c.name.trim() || '未命名合集',
-          zone: c.zone === 'en' || c.zone === 'all' ? c.zone : 'zh',
+          zone:
+            c.zone === 'en' || c.zone === 'all' || (typeof c.zone === 'string' && c.zone.startsWith('zone_'))
+              ? c.zone
+              : 'zh',
           bookIds: Array.isArray(c.bookIds)
             ? Array.from(
                 new Set(
@@ -308,6 +314,28 @@ export function loadUserCollections(): UserCollection[] {
 
 export function saveUserCollections(list: UserCollection[]) {
   localStorage.setItem(KEYS.userCollections, JSON.stringify(list))
+}
+
+export function loadCustomZones(): CustomReadingZone[] {
+  const raw = safeParseRaw<CustomReadingZone[]>(localStorage.getItem(KEYS.customZones), [])
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((z) => z && typeof z.id === 'string' && typeof z.name === 'string')
+    .map((z) => ({
+      id: z.id,
+      name: z.name.trim() || '自定义阅读区',
+      bookIds: Array.isArray(z.bookIds)
+        ? Array.from(
+            new Set(z.bookIds.filter((x) => typeof x === 'string' && (IS_647_EDITION || !x.startsWith('bk_647_'))))
+          )
+        : [],
+      createdAt: typeof z.createdAt === 'number' ? z.createdAt : Date.now(),
+      updatedAt: typeof z.updatedAt === 'number' ? z.updatedAt : Date.now(),
+    }))
+}
+
+export function saveCustomZones(list: CustomReadingZone[]) {
+  localStorage.setItem(KEYS.customZones, JSON.stringify(list))
 }
 
 /* ---------- 图书自由归类覆写 & 删除/恢复管理 ---------- */
@@ -478,10 +506,11 @@ export async function deleteCustomBook(id: string): Promise<void> {
 export function exportFullBackupJson(): string {
   const payload = {
     app: '哲启明思',
-    appVersion: '1.2.0',
-    buildDate: '2026.11.27',
-    schemaVersion: 3,
+    appVersion: '1.3',
+    buildDate: '2026.11.29',
+    schemaVersion: 4,
     exportedAt: new Date().toISOString(),
+    uiLang: getUiLang(),
     readerSettings: loadReaderSettings(),
     radioSettings: loadRadioSettings(),
     translationSettings: loadTranslationSettings(),
@@ -493,6 +522,7 @@ export function exportFullBackupJson(): string {
     bookmarks: loadBookmarks(),
     favorites: loadFavorites(),
     userCollections: loadUserCollections(),
+    customZones: loadCustomZones(),
     bookOverrides: loadBookOverrides(),
     deletedBookIds: loadDeletedBookIds(),
     radioQueue: loadRadioQueue(),
@@ -570,7 +600,10 @@ export function importFullBackupJson(rawText: string): {
           map.set(c.id, {
             id: c.id,
             name: String(c.name).trim() || '未命名合集',
-            zone: c.zone === 'en' || c.zone === 'all' ? c.zone : 'zh',
+            zone:
+              c.zone === 'en' || c.zone === 'all' || (typeof c.zone === 'string' && c.zone.startsWith('zone_'))
+                ? c.zone
+                : 'zh',
             bookIds: Array.isArray(c.bookIds) ? Array.from(new Set(c.bookIds)) : [],
             createdAt: c.createdAt || Date.now(),
             updatedAt: c.updatedAt || Date.now(),
@@ -579,6 +612,33 @@ export function importFullBackupJson(rawText: string): {
       }
     }
     saveUserCollections(Array.from(map.values()))
+  }
+
+  if (Array.isArray(data.customZones)) {
+    const cur = loadCustomZones()
+    const map = new Map<string, CustomReadingZone>(cur.map((z) => [z.id, z]))
+    for (const z of data.customZones) {
+      if (z?.id && z?.name) {
+        const existing = map.get(z.id)
+        if (existing) {
+          map.set(z.id, {
+            ...existing,
+            name: (z.updatedAt || 0) >= existing.updatedAt ? String(z.name).trim() || existing.name : existing.name,
+            bookIds: Array.from(new Set([...existing.bookIds, ...(Array.isArray(z.bookIds) ? z.bookIds : [])])),
+            updatedAt: Math.max(existing.updatedAt, z.updatedAt || 0),
+          })
+        } else {
+          map.set(z.id, {
+            id: z.id,
+            name: String(z.name).trim() || '自定义阅读区',
+            bookIds: Array.isArray(z.bookIds) ? Array.from(new Set(z.bookIds)) : [],
+            createdAt: z.createdAt || Date.now(),
+            updatedAt: z.updatedAt || Date.now(),
+          })
+        }
+      }
+    }
+    saveCustomZones(Array.from(map.values()))
   }
 
   if (data.bookOverrides && typeof data.bookOverrides === 'object') {
@@ -605,6 +665,9 @@ export function importFullBackupJson(rawText: string): {
     saveRadioQueue(merged)
   }
 
+  if (data.uiLang === 'zh' || data.uiLang === 'en') {
+    setUiLang(data.uiLang)
+  }
   if (data.readerSettings && typeof data.readerSettings === 'object') {
     saveReaderSettings({ ...loadReaderSettings(), ...data.readerSettings })
   }

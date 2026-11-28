@@ -8,11 +8,13 @@ import {
   Minimize2,
   Minus,
   Radio,
+  Settings,
   Sparkles,
   X,
 } from 'lucide-react'
 import type { AppTab, ThemeId } from '../types'
 import { APP_THEMES, getPlatform, registerBackHandler, triggerHaptic } from '../services/platform'
+import { tx, useUiLang } from '../services/i18n'
 
 interface TitleBarProps {
   activeTab: AppTab
@@ -32,11 +34,32 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   hasActiveBook,
 }) => {
   const isElectron = getPlatform() === 'electron'
+  const [uiLang] = useUiLang()
   const [maximized, setMaximized] = useState(false)
   const [themeMenuOpen, setThemeMenuOpen] = useState(false)
   const themeMenuRef = useRef<HTMLDivElement | null>(null)
 
   const currentTheme = APP_THEMES.find((t) => t.id === theme) || APP_THEMES[0]
+  const themeShortLabel = (id: ThemeId, fallback: string) =>
+    uiLang === 'en'
+      ? id === 'paper'
+        ? 'Paper'
+        : id === 'sepia'
+        ? 'Sepia'
+        : id === 'sage'
+        ? 'Sage'
+        : 'Night'
+      : fallback
+  const themeFullLabel = (id: ThemeId, fallback: string) =>
+    uiLang === 'en'
+      ? id === 'paper'
+        ? 'Warm Paper'
+        : id === 'sepia'
+        ? 'Vintage Sepia'
+        : id === 'sage'
+        ? 'Eye-Care Sage'
+        : 'Midnight Ink'
+      : fallback
 
   useEffect(() => {
     if (!isElectron || !window.electronAPI) return
@@ -71,11 +94,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   }, [themeMenuOpen])
 
   const navItems: Array<{ id: AppTab; label: string; icon: React.ReactNode; badge?: boolean }> = [
-    { id: 'library', label: '典藏书馆', icon: <Library className="w-4 h-4" /> },
-    { id: 'reader', label: '沉浸阅读', icon: <BookOpen className="w-4 h-4" /> },
-    { id: 'radio', label: '哲思电台', icon: <Radio className="w-4 h-4" />, badge: isRadioPlaying },
-    { id: 'ai', label: 'AI 助手', icon: <Sparkles className="w-4 h-4" /> },
-    { id: 'notes', label: '笔记足迹', icon: <BookmarkCheck className="w-4 h-4" /> },
+    { id: 'library', label: tx(uiLang, '典藏书馆', 'Library'), icon: <Library className="w-4 h-4" /> },
+    { id: 'reader', label: tx(uiLang, '沉浸阅读', 'Reader'), icon: <BookOpen className="w-4 h-4" /> },
+    { id: 'radio', label: tx(uiLang, '哲思电台', 'Radio'), icon: <Radio className="w-4 h-4" />, badge: isRadioPlaying },
+    { id: 'ai', label: tx(uiLang, 'AI 助手', 'AI Tutor'), icon: <Sparkles className="w-4 h-4" /> },
+    { id: 'notes', label: tx(uiLang, '笔记足迹', 'Notes'), icon: <BookmarkCheck className="w-4 h-4" /> },
+    { id: 'settings', label: tx(uiLang, '设置', 'Settings'), icon: <Settings className="w-4 h-4" /> },
   ]
 
   return (
@@ -91,7 +115,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         {/* 品牌徽标 */}
         <div
           className="flex items-center gap-2.5 titlebar-no-drag"
-          title="哲启明思 v1.2.0 (2026.11.27)"
+          title="哲启明思 v1.3 (2026.11.29)"
         >
           <div
             className="w-7 h-7 rounded-lg flex items-center justify-center font-serif font-bold text-sm shadow-sm border border-white/25"
@@ -115,7 +139,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 className="hidden lg:inline text-[10px] font-mono opacity-65"
                 style={{ color: 'var(--text-muted)' }}
               >
-                v1.2.0
+                v1.3
               </span>
             </div>
           </div>
@@ -185,7 +209,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                   borderColor: currentTheme.dark ? 'rgba(255,255,255,0.4)' : 'rgba(35,31,27,0.28)',
                 }}
               />
-              <span className="text-[11px]">{currentTheme.shortName}</span>
+              <span className="text-[11px]">{themeShortLabel(currentTheme.id, currentTheme.shortName)}</span>
             </button>
 
             {themeMenuOpen && (
@@ -199,10 +223,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               >
                 <div className="flex items-center justify-between px-1 mb-2">
                   <span className="text-[11px] font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                    阅读纸张主题
+                    {tx(uiLang, '阅读纸张主题', 'Reading Theme')}
                   </span>
                   <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                    {currentTheme.name}
+                    {themeFullLabel(currentTheme.id, currentTheme.name)}
                   </span>
                 </div>
                 <div className="grid grid-cols-4 gap-1.5">
@@ -232,8 +256,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                             <Check className="w-2.5 h-2.5" strokeWidth={3} />
                           </span>
                         )}
-                        <span className="font-serif text-[15px] font-bold leading-none">永</span>
-                        <span className="text-[10px] leading-tight">{t.shortName}</span>
+                        <span className="font-serif text-[15px] font-bold leading-none">{uiLang === 'en' ? 'Aa' : '永'}</span>
+                        <span className="text-[10px] leading-tight">{themeShortLabel(t.id, t.shortName)}</span>
                       </button>
                     )
                   })}

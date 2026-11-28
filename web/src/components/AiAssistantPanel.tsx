@@ -3,21 +3,25 @@ import {
   BookOpen,
   BookmarkPlus,
   Check,
+  ChevronDown,
   Copy,
   Languages,
   Loader2,
   MessageSquare,
+  PanelLeft,
   Plus,
   Send,
   Settings2,
   Sparkles,
   Square,
+  SquarePen,
   Trash2,
   X,
 } from 'lucide-react'
 import type { AiConversation, AiMessage, AiSettings } from '../types'
 import { streamAiChat, type ChatTurn } from '../services/aiService'
 import { notifyToast, registerBackHandler, triggerHaptic } from '../services/platform'
+import { tx, useUiLang } from '../services/i18n'
 
 export interface AiReadingContext {
   bookId?: string
@@ -154,6 +158,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   onSaveAsNote,
   onClose,
 }) => {
+  const [uiLang] = useUiLang()
   const [activeConvId, setActiveConvId] = useState<string>(() => conversations[0]?.id || '')
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
@@ -213,6 +218,17 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     setActiveConvId(conv.id)
     setShowHistoryMobile(false)
     return conv
+  }
+
+  const handleNewConversationClick = () => {
+    triggerHaptic()
+    if (!activeConv || activeConv.messages.length === 0) {
+      setShowHistoryMobile(false)
+      notifyToast(tx(uiLang, '已在新对话中', 'Already in a new conversation'))
+      return
+    }
+    createNewConversation()
+    notifyToast(tx(uiLang, '已开启新对话', 'New conversation started'))
   }
 
   const deleteConversation = (id: string) => {
@@ -367,8 +383,8 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       <div className="p-3 border-b flex items-center justify-between gap-2 shrink-0" style={{ borderColor: 'var(--border)' }}>
         <span className="text-xs font-bold font-serif">对话记录 ({conversations.length})</span>
         <button
-          onClick={() => createNewConversation()}
-          className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-white flex items-center gap-1"
+          onClick={handleNewConversationClick}
+          className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-white flex items-center gap-1 active:scale-95"
           style={{ backgroundColor: 'var(--accent)' }}
         >
           <Plus className="w-3 h-3" />
@@ -436,9 +452,81 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
 
       {/* 右侧对话主区域 */}
       <div className="flex-1 min-w-0 flex flex-col min-h-0 relative">
-        {/* 顶栏 */}
+        {/* 移动端独立 AI 页极简顶栏（与状态栏同底色自然融合，左记录 / 中标题模型 / 右新对话与设置） */}
+        {variant === 'page' && (
+          <div
+            className="md:hidden safe-top px-3.5 py-2 border-b flex items-center justify-between gap-2 shrink-0"
+            style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+          >
+            <div className="w-16 flex items-center justify-start">
+              <button
+                onClick={() => {
+                  triggerHaptic()
+                  setShowHistoryMobile((v) => !v)
+                }}
+                className="w-9 h-9 -ml-1 rounded-full flex items-center justify-center active:scale-90 transition-transform"
+                style={{ color: 'var(--text-secondary)' }}
+                title="对话记录"
+                aria-label="对话记录"
+              >
+                <PanelLeft className="w-5 h-5" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic()
+                onOpenAiSettings()
+              }}
+              className="flex-1 min-w-0 flex flex-col items-center justify-center py-1 rounded-xl active:opacity-75 transition-opacity"
+              title="切换或配置 AI 模型"
+            >
+              <span className="text-[15px] font-serif font-bold leading-tight truncate max-w-full">
+                {tx(uiLang, 'AI 哲思助手', 'AI Philosophy Tutor')}
+              </span>
+              <span
+                className="mt-0.5 inline-flex items-center gap-1 text-[10.5px] font-mono max-w-full truncate"
+                style={{ color: isConfigured ? 'var(--text-muted)' : 'var(--accent)' }}
+              >
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ backgroundColor: isConfigured ? 'var(--accent)' : '#ef4444' }}
+                />
+                <span className="truncate">{isConfigured ? aiSettings.model : tx(uiLang, '点击配置 API', 'Configure API')}</span>
+                <ChevronDown className="w-3 h-3 shrink-0 opacity-65" />
+              </span>
+            </button>
+
+            <div className="w-16 flex items-center justify-end gap-0.5">
+              <button
+                onClick={handleNewConversationClick}
+                className="w-9 h-9 rounded-full flex items-center justify-center active:scale-90 transition-transform"
+                style={{ color: 'var(--text-secondary)' }}
+                title="开启新对话"
+                aria-label="开启新对话"
+              >
+                <SquarePen className="w-[18px] h-[18px]" />
+              </button>
+              <button
+                onClick={() => {
+                  triggerHaptic()
+                  onOpenAiSettings()
+                }}
+                className="w-9 h-9 -mr-1 rounded-full flex items-center justify-center active:scale-90 transition-transform"
+                style={{ color: !isConfigured ? 'var(--accent)' : 'var(--text-secondary)' }}
+                title="AI 接口设置"
+                aria-label="AI 接口设置"
+              >
+                <Settings2 className="w-[18px] h-[18px]" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 桌面端或阅读器抽屉顶栏 */}
         <div
-          className="px-3 md:px-4 py-2.5 md:py-3 border-b flex items-center justify-between gap-2 shrink-0"
+          className={`${variant === 'page' ? 'hidden md:flex ' : 'flex '}px-3 md:px-4 py-2.5 md:py-3 border-b items-center justify-between gap-2 shrink-0`}
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
         >
           <div className="flex items-center gap-2 min-w-0">
@@ -473,10 +561,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             )}
 
             <button
-              onClick={() => {
-                triggerHaptic()
-                createNewConversation()
-              }}
+              onClick={handleNewConversationClick}
               className="h-8 px-2 sm:px-2.5 rounded-xl border text-[11px] font-medium flex items-center gap-1 hover:opacity-85 active:scale-95"
               style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
               title="开启新对话"
@@ -729,12 +814,12 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
 
         {/* 底部输入栏 */}
         <div
-          className={`p-3 border-t shrink-0 ${variant === 'drawer' ? 'safe-bottom' : 'pb-4'}`}
-          style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
+          className={`px-3 pt-2.5 border-t shrink-0 ${variant === 'drawer' ? 'safe-bottom pb-3' : 'pb-3'}`}
+          style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
         >
           <div
-            className="flex items-end gap-2 p-2 rounded-2xl border"
-            style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)' }}
+            className="flex items-end gap-2 p-1.5 pl-2.5 rounded-2xl border shadow-sm"
+            style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-strong)' }}
           >
             <textarea
               ref={inputRef}
@@ -749,10 +834,10 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               }}
               placeholder={
                 readingContext?.selectedText
-                  ? '针对选中内容继续追问…（Enter 发送）'
-                  : '输入你的哲学问题或阅读疑惑…（Enter 发送，Shift+Enter 换行）'
+                  ? tx(uiLang, '针对选中内容继续追问…', 'Ask a follow-up on the selected passage…')
+                  : tx(uiLang, '输入你的哲学问题或阅读疑惑…', 'Ask a philosophical question or paste a passage…')
               }
-              className="flex-1 bg-transparent outline-none text-xs leading-relaxed resize-none max-h-28 px-1.5 py-1"
+              className="flex-1 bg-transparent outline-none text-[13px] md:text-xs leading-relaxed resize-none max-h-28 px-1 py-1.5"
               style={{ color: 'var(--text)' }}
             />
             {streaming ? (

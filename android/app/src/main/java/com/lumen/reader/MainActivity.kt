@@ -16,8 +16,10 @@ import android.provider.MediaStore
 import android.speech.tts.TextToSpeech
 import android.util.Base64
 import java.util.Locale
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -27,6 +29,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -56,6 +60,9 @@ import java.util.concurrent.TimeUnit
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private var splashOverlay: FrameLayout? = null
+    private var splashDismissed = false
+    private var activityCreatedAtMs = 0L
     private lateinit var ttsAuditionEngine: MicrosoftTtsEngine
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var auditionPlayer: MediaPlayer? = null
@@ -150,6 +157,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activityCreatedAtMs = System.currentTimeMillis()
 
         // 保持系统状态栏与导航栏清晰贴合，读取上次保存的主题底色以彻底消除冷启动白屏闪烁
         WindowCompat.setDecorFitsSystemWindows(window, true)
@@ -157,13 +165,14 @@ class MainActivity : AppCompatActivity() {
         val savedBgHex = themePrefs.getString("bgColorHex", "#F7F3EB") ?: "#F7F3EB"
         val savedIsDark = themePrefs.getBoolean("isDark", false)
         val initColor = runCatching { Color.parseColor(savedBgHex) }.getOrDefault(Color.parseColor("#F7F3EB"))
+        val splashBgColor = Color.parseColor("#F7F3EB")
         runCatching {
-            window.decorView.setBackgroundColor(initColor)
-            window.statusBarColor = initColor
-            window.navigationBarColor = initColor
+            window.decorView.setBackgroundColor(splashBgColor)
+            window.statusBarColor = splashBgColor
+            window.navigationBarColor = splashBgColor
             val ctrl = WindowInsetsControllerCompat(window, window.decorView)
-            ctrl.isAppearanceLightStatusBars = !savedIsDark
-            ctrl.isAppearanceLightNavigationBars = !savedIsDark
+            ctrl.isAppearanceLightStatusBars = true
+            ctrl.isAppearanceLightNavigationBars = true
         }
 
         ttsAuditionEngine = MicrosoftTtsEngine(this)
@@ -204,6 +213,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     return resp
                 }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    dismissSplashOverlay(initColor, savedIsDark)
+                }
             }
 
             webChromeClient = object : WebChromeClient() {
@@ -234,7 +248,44 @@ class MainActivity : AppCompatActivity() {
             addJavascriptInterface(AndroidJsBridge(), "AndroidBridge")
         }
 
-        setContentView(webView)
+        val rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(initColor)
+            addView(
+                webView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
+        // 静止居中品牌 Logo 开屏覆层：与系统 Splash 画面无缝衔接，待首屏完全就绪后柔顺淡出，零跳闪
+        val logoPx = (112 * resources.displayMetrics.density).toInt()
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(splashBgColor)
+            isClickable = true
+            isFocusable = true
+            val logoView = ImageView(this@MainActivity).apply {
+                setImageResource(R.mipmap.ic_launcher)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+            }
+            addView(
+                logoView,
+                FrameLayout.LayoutParams(logoPx, logoPx, Gravity.CENTER)
+            )
+        }
+        splashOverlay = overlay
+        rootContainer.addView(
+            overlay,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        setContentView(rootContainer)
+        // 安全兜底：极端情况下最多 1.5s 自动撤下开屏层
+        rootContainer.postDelayed({ dismissSplashOverlay(initColor, savedIsDark) }, 1500L)
 
         // 统一接管系统返回键与全面屏边缘侧滑返回：交由前端分层返回栈按层级关闭弹窗/抽屉/页面，绝不误退软件
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -274,6 +325,33 @@ class MainActivity : AppCompatActivity() {
 
         webView.clearCache(true)
         webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
+    }
+
+    private fun dismissSplashOverlay(targetBgColor: Int, targetIsDark: Boolean) {
+        if (splashDismissed) return
+        val overlay = splashOverlay ?: return
+        splashDismissed = true
+        val elapsed = System.currentTimeMillis() - activityCreatedAtMs
+        val minHoldMs = 420L
+        val delayMs = (minHoldMs - elapsed).coerceAtLeast(80L)
+        overlay.postDelayed({
+            runCatching {
+                window.decorView.setBackgroundColor(targetBgColor)
+                window.statusBarColor = targetBgColor
+                window.navigationBarColor = targetBgColor
+                val ctrl = WindowInsetsControllerCompat(window, window.decorView)
+                ctrl.isAppearanceLightStatusBars = !targetIsDark
+                ctrl.isAppearanceLightNavigationBars = !targetIsDark
+            }
+            overlay.animate()
+                .alpha(0f)
+                .setDuration(220L)
+                .withEndAction {
+                    (overlay.parent as? ViewGroup)?.removeView(overlay)
+                    splashOverlay = null
+                }
+                .start()
+        }, delayMs)
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -345,7 +423,27 @@ class MainActivity : AppCompatActivity() {
     inner class AndroidJsBridge {
 
         @JavascriptInterface
-        fun getAppVersion(): String = "1.2.1 (2026.11.28)"
+        fun getAppVersion(): String = "1.3 (2026.11.29)"
+
+        @JavascriptInterface
+        fun openExternalUrl(url: String): Boolean {
+            if (url.isBlank()) return false
+            val trimmed = url.trim()
+            if (!trimmed.startsWith("https://", ignoreCase = true) && !trimmed.startsWith("http://", ignoreCase = true)) {
+                return false
+            }
+            runOnUiThread {
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(intent)
+                }.onFailure {
+                    Toast.makeText(this@MainActivity, "无法打开外部链接", Toast.LENGTH_SHORT).show()
+                }
+            }
+            return true
+        }
 
         @JavascriptInterface
         fun getInitialCatalogJson(): String = cachedCatalogJson

@@ -3869,18 +3869,19 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               </button>
             </div>
 
-            <div className="px-3.5 py-2 text-[11px] border-b flex items-center justify-between shrink-0" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
-              <span>
-                {inBookSearching
-                  ? '正在检索全书所有章节正文…'
-                  : inBookQuery.trim()
-                  ? `共命中 ${inBookHits.length} 处正文段落`
-                  : isMobileTapMode
-                  ? '支持跨本书全部章节快速定位'
-                  : '支持跨全部章节瞬间定位（快捷键 Ctrl+F）'}
-              </span>
-            </div>
+            {(!isMobileTapMode || inBookSearching || Boolean(inBookQuery.trim())) && (
+              <div className="px-3.5 py-2 text-[11px] border-b flex items-center justify-between shrink-0" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
+                <span>
+                  {inBookSearching
+                    ? '正在检索全书所有章节正文…'
+                    : inBookQuery.trim()
+                    ? `共命中 ${inBookHits.length} 处正文段落`
+                    : '支持跨全部章节瞬间定位（快捷键 Ctrl+F）'}
+                </span>
+              </div>
+            )}
 
+            {(!isMobileTapMode || Boolean(inBookQuery.trim()) || inBookHits.length > 0) && (
             <div className="flex-1 overflow-y-auto overscroll-contain p-2.5 space-y-2">
               {inBookHits.length === 0 && inBookQuery.trim() && !inBookSearching ? (
                 <p className="text-xs text-center py-8" style={{ color: 'var(--text-muted)' }}>
@@ -3904,6 +3905,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                 ))
               )}
             </div>
+            )}
           </div>
         </>
       )}
