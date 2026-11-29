@@ -302,13 +302,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (updateState === 'offline')
       return tx(
         uiLang,
-        `当前已是本地正式版 ${APP_VERSION_SEMVER}（暂未连接到更新源）。`,
-        `Running local release ${APP_VERSION_SEMVER} (offline).`
+        `当前已是本地正式版 v${APP_VERSION_SEMVER}（暂未连接到更新源）。`,
+        `Running local release v${APP_VERSION_SEMVER} (offline).`
       )
     return tx(
       uiLang,
-      `当前已是最新版本（GitHub 正式版 ${APP_VERSION_SEMVER}）。`,
-      `You are on the latest version (GitHub Release ${APP_VERSION_SEMVER}).`
+      `当前已是最新版本（GitHub 正式版 v${APP_VERSION_SEMVER}）。`,
+      `You are on the latest version (GitHub Release v${APP_VERSION_SEMVER}).`
     )
   }, [updateState, latestTag, uiLang])
 
@@ -369,14 +369,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         if (tag && compareSemver(tag, APP_VERSION_SEMVER) > 0) {
           setLatestTag(tag)
           setUpdateState('newer')
-          notifyToast(tx(uiLang, `发现新版本 ${tag}`, `New version ${tag} available`))
         } else {
           setUpdateState('latest')
-          notifyToast(tx(uiLang, '当前已是最新版本', 'Already up to date'))
         }
       } else if (res.status === 404) {
         setUpdateState('latest')
-        notifyToast(tx(uiLang, '当前已是最新版本', 'Already up to date'))
       } else {
         setUpdateState('offline')
       }
@@ -1139,7 +1136,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       {tx(uiLang, '哲启明思', 'Lumen Philosophy')}
                     </div>
                     <div className="text-xs mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
-                      {tx(uiLang, `版本 ${APP_VERSION_SEMVER}`, `Version ${APP_VERSION_SEMVER}`)}
+                      {tx(uiLang, `版本 v${APP_VERSION_SEMVER}`, `Version v${APP_VERSION_SEMVER}`)}
                       {IS_647_EDITION ? tx(uiLang, ' · 647定制版', ' · 647 Edition') : ''}
                     </div>
                   </div>

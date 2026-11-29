@@ -19,7 +19,9 @@ import java.util.Locale
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -62,6 +64,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var splashOverlay: FrameLayout? = null
     private var splashDismissed = false
+    @Volatile
+    private var isNativeSplashReady = false
     private var activityCreatedAtMs = 0L
     private lateinit var ttsAuditionEngine: MicrosoftTtsEngine
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -259,31 +263,67 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // 静止居中品牌 Logo 开屏覆层：与系统 Splash 画面无缝衔接，待首屏完全就绪后柔顺淡出，零跳闪
-        val logoPx = (112 * resources.displayMetrics.density).toInt()
-        val overlay = FrameLayout(this).apply {
-            setBackgroundColor(splashBgColor)
-            isClickable = true
-            isFocusable = true
-            val logoView = ImageView(this@MainActivity).apply {
-                setImageResource(R.mipmap.ic_launcher)
-                scaleType = ImageView.ScaleType.FIT_CENTER
+        // Android 12+ 直接复用系统原生 SplashScreen，绝不再叠放第二层 Logo，确保全程只有一个静止 Logo 与一致过渡
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { splashScreenView ->
+                runCatching {
+                    window.decorView.setBackgroundColor(initColor)
+                    window.statusBarColor = initColor
+                    window.navigationBarColor = initColor
+                    val ctrl = WindowInsetsControllerCompat(window, window.decorView)
+                    ctrl.isAppearanceLightStatusBars = !savedIsDark
+                    ctrl.isAppearanceLightNavigationBars = !savedIsDark
+                }
+                splashScreenView.animate()
+                    .setStartDelay(40L)
+                    .alpha(0f)
+                    .setDuration(180L)
+                    .withEndAction {
+                        runCatching { splashScreenView.remove() }
+                    }
+                    .start()
             }
-            addView(
-                logoView,
-                FrameLayout.LayoutParams(logoPx, logoPx, Gravity.CENTER)
+        } else {
+            // Android 11 及以下：与 values/styles.xml 中 @drawable/splash_screen 同尺寸同图标无缝衔接
+            val logoPx = (112 * resources.displayMetrics.density).toInt()
+            val overlay = FrameLayout(this).apply {
+                setBackgroundColor(splashBgColor)
+                isClickable = true
+                isFocusable = true
+                val logoView = ImageView(this@MainActivity).apply {
+                    setImageResource(R.mipmap.ic_launcher)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }
+                addView(
+                    logoView,
+                    FrameLayout.LayoutParams(logoPx, logoPx, Gravity.CENTER)
+                )
+            }
+            splashOverlay = overlay
+            rootContainer.addView(
+                overlay,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
             )
         }
-        splashOverlay = overlay
-        rootContainer.addView(
-            overlay,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-        )
 
         setContentView(rootContainer)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            rootContainer.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    return if (isNativeSplashReady) {
+                        rootContainer.viewTreeObserver.removeOnPreDrawListener(this)
+                        true
+                    } else {
+                        false
+                    }
+                }
+            })
+        }
+
         // 安全兜底：极端情况下最多 1.5s 自动撤下开屏层
         rootContainer.postDelayed({ dismissSplashOverlay(initColor, savedIsDark) }, 1500L)
 
@@ -329,11 +369,30 @@ class MainActivity : AppCompatActivity() {
 
     private fun dismissSplashOverlay(targetBgColor: Int, targetIsDark: Boolean) {
         if (splashDismissed) return
-        val overlay = splashOverlay ?: return
         splashDismissed = true
         val elapsed = System.currentTimeMillis() - activityCreatedAtMs
-        val minHoldMs = 420L
-        val delayMs = (minHoldMs - elapsed).coerceAtLeast(80L)
+        val minHoldMs = 320L
+        val delayMs = (minHoldMs - elapsed).coerceAtLeast(60L)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            window.decorView.postDelayed({
+                runCatching {
+                    window.decorView.setBackgroundColor(targetBgColor)
+                    window.statusBarColor = targetBgColor
+                    window.navigationBarColor = targetBgColor
+                    val ctrl = WindowInsetsControllerCompat(window, window.decorView)
+                    ctrl.isAppearanceLightStatusBars = !targetIsDark
+                    ctrl.isAppearanceLightNavigationBars = !targetIsDark
+                }
+                isNativeSplashReady = true
+                runCatching {
+                    findViewById<View>(android.R.id.content)?.invalidate()
+                }
+            }, delayMs)
+            return
+        }
+
+        val overlay = splashOverlay ?: return
         overlay.postDelayed({
             runCatching {
                 window.decorView.setBackgroundColor(targetBgColor)
@@ -345,7 +404,7 @@ class MainActivity : AppCompatActivity() {
             }
             overlay.animate()
                 .alpha(0f)
-                .setDuration(220L)
+                .setDuration(180L)
                 .withEndAction {
                     (overlay.parent as? ViewGroup)?.removeView(overlay)
                     splashOverlay = null

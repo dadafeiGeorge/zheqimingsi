@@ -827,17 +827,19 @@ export default function App() {
         />
       )}
 
-      {/* 全局统一轻盈提示胶囊（顶部居中悬浮，绝不遮挡底部菜单/进度条/软键盘） */}
+      {/* 全局统一轻盈提示胶囊（顶部居中悬浮，外层全宽居中避免 animate-float-in 覆盖水平位移） */}
       {toastMsg && (
-        <div
-          className="fixed left-1/2 -translate-x-1/2 top-16 md:top-14 z-[90] max-w-[84vw] px-4 py-2 rounded-full text-xs font-medium shadow-xl pointer-events-none select-none animate-float-in text-center"
-          style={{
-            backgroundColor: settings.theme === 'night' ? 'rgba(235, 229, 217, 0.95)' : 'rgba(35, 31, 27, 0.9)',
-            color: settings.theme === 'night' ? '#16181d' : '#f7f3eb',
-            backdropFilter: 'blur(10px)',
-          }}
-        >
-          {toastMsg}
+        <div className="fixed inset-x-0 top-16 md:top-14 z-[90] flex justify-center px-4 pointer-events-none select-none">
+          <div
+            className="max-w-[84vw] px-4 py-2 rounded-full text-xs font-medium shadow-xl animate-float-in text-center"
+            style={{
+              backgroundColor: settings.theme === 'night' ? 'rgba(235, 229, 217, 0.95)' : 'rgba(35, 31, 27, 0.9)',
+              color: settings.theme === 'night' ? '#16181d' : '#f7f3eb',
+              backdropFilter: 'blur(10px)',
+            }}
+          >
+            {toastMsg}
+          </div>
         </div>
       )}
     </div>
