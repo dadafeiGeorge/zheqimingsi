@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   BookOpen,
   BookmarkPlus,
@@ -7,8 +7,12 @@ import {
   Copy,
   Languages,
   Loader2,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Send,
   Settings2,
@@ -33,7 +37,7 @@ export interface AiReadingContext {
 }
 
 interface AiAssistantPanelProps {
-  variant: 'page' | 'drawer'
+  variant: 'page' | 'drawer' | 'split'
   aiSettings: AiSettings
   conversations: AiConversation[]
   onSaveConversations: (next: AiConversation[]) => void
@@ -164,6 +168,27 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   const [streaming, setStreaming] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [showHistoryMobile, setShowHistoryMobile] = useState(false)
+  const [desktopSidebarOpen, setDesktopSidebarOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('lumen_ai_sidebar_open')
+      if (saved === '0') return false
+    } catch {}
+    return true
+  })
+  const [drawerWidthVw, setDrawerWidthVw] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('lumen_ai_drawer_width_vw'))
+      if (Number.isFinite(saved) && saved >= 22 && saved <= 62) return saved
+    } catch {}
+    return 38
+  })
+  const [resizingDrawer, setResizingDrawer] = useState(false)
+  const [isDrawerExpanded, setIsDrawerExpanded] = useState(false)
+  const resizeStateRef = useRef<{ startX: number; startVw: number } | null>(null)
+  const widthBeforeExpandRef = useRef<number>(drawerWidthVw)
+  const latestDrawerVwRef = useRef<number>(drawerWidthVw)
+  latestDrawerVwRef.current = drawerWidthVw
+  const isSidePanel = variant === 'drawer' || variant === 'split'
 
   const abortRef = useRef<AbortController | null>(null)
   const listEndRef = useRef<HTMLDivElement | null>(null)
@@ -186,16 +211,121 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   }, [showHistoryMobile])
 
   useEffect(() => {
-    if (variant !== 'drawer' || !onClose) return
-    return registerBackHandler(95, () => {
+    if (!isSidePanel || !onClose) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    const unregBack = registerBackHandler(95, () => {
       onClose()
       return true
     })
-  }, [variant, onClose])
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      unregBack()
+    }
+  }, [isSidePanel, onClose])
+
+  const toggleDesktopSidebar = () => {
+    setDesktopSidebarOpen((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('lumen_ai_sidebar_open', next ? '1' : '0')
+      } catch {}
+      return next
+    })
+  }
+
+  // AI 全页模式：Ctrl+B / Cmd+B 快捷收起或展开左侧对话栏
+  useEffect(() => {
+    if (variant !== 'page') return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        toggleDesktopSidebar()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [variant])
+
+  useEffect(() => {
+    if (!resizingDrawer) return
+    const prevUserSelect = document.body.style.userSelect
+    const prevCursor = document.body.style.cursor
+    document.body.style.userSelect = 'none'
+    document.body.style.cursor = 'col-resize'
+    const onPointerMove = (e: PointerEvent) => {
+      const st = resizeStateRef.current
+      if (!st || !window.innerWidth) return
+      const deltaVw = ((st.startX - e.clientX) / window.innerWidth) * 100
+      // 保证左侧阅读正文至少保留 360px 舒适阅读宽度
+      const maxAllowedVw = Math.min(62, Math.max(30, ((window.innerWidth - 360) / window.innerWidth) * 100))
+      const nextVw = Math.max(22, Math.min(maxAllowedVw, Math.round((st.startVw + deltaVw) * 10) / 10))
+      setDrawerWidthVw(nextVw)
+    }
+    const onPointerUp = () => {
+      setResizingDrawer(false)
+      setIsDrawerExpanded(false)
+      widthBeforeExpandRef.current = latestDrawerVwRef.current
+      resizeStateRef.current = null
+      try {
+        localStorage.setItem('lumen_ai_drawer_width_vw', String(latestDrawerVwRef.current))
+      } catch {}
+    }
+    window.addEventListener('pointermove', onPointerMove)
+    window.addEventListener('pointerup', onPointerUp)
+    window.addEventListener('pointercancel', onPointerUp)
+    return () => {
+      document.body.style.userSelect = prevUserSelect
+      document.body.style.cursor = prevCursor
+      window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('pointerup', onPointerUp)
+      window.removeEventListener('pointercancel', onPointerUp)
+    }
+  }, [resizingDrawer])
+
+  const toggleExpandDrawer = () => {
+    if (isDrawerExpanded) {
+      const restored = Math.max(22, Math.min(62, widthBeforeExpandRef.current || 38))
+      setDrawerWidthVw(restored)
+      setIsDrawerExpanded(false)
+      try {
+        localStorage.setItem('lumen_ai_drawer_width_vw', String(restored))
+      } catch {}
+    } else {
+      widthBeforeExpandRef.current = drawerWidthVw
+      const maxAllowedVw =
+        typeof window !== 'undefined' && window.innerWidth
+          ? Math.min(62, Math.max(36, ((window.innerWidth - 360) / window.innerWidth) * 100))
+          : 56
+      const targetVw = Math.min(
+        maxAllowedVw,
+        Math.max(50, Math.round((drawerWidthVw + 14) * 10) / 10)
+      )
+      setDrawerWidthVw(targetVw)
+      setIsDrawerExpanded(true)
+      try {
+        localStorage.setItem('lumen_ai_drawer_width_vw', String(targetVw))
+      } catch {}
+    }
+  }
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages.length, streaming])
+
+  // 输入框自动向上增高（基础高度更饱满；换行至多行时平滑增高，达到上限后切换为内部滚动，绝不无限撑高）
+  useLayoutEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    const minH = variant === 'drawer' ? 42 : 48
+    const maxH = variant === 'drawer' ? 144 : 188
+    const nextH = Math.min(maxH, Math.max(minH, el.scrollHeight))
+    el.style.height = `${nextH}px`
+    el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden'
+  }, [input, variant, drawerWidthVw])
 
   useEffect(() => {
     return () => {
@@ -440,13 +570,16 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
 
   const body = (
     <div className="flex h-full min-h-0 overflow-hidden" style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}>
-      {/* 桌面端全页模式：左侧对话历史栏 */}
+      {/* 桌面端全页模式：可平滑收起/展开的左侧对话历史栏 (Ctrl+B) */}
       {variant === 'page' && (
         <aside
-          className="hidden md:flex w-64 shrink-0 border-r flex-col"
+          className={`hidden md:flex shrink-0 flex-col overflow-hidden transition-[width,opacity] duration-200 ease-out ${
+            desktopSidebarOpen ? 'w-64 border-r opacity-100' : 'w-0 border-r-0 opacity-0 pointer-events-none'
+          }`}
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
+          aria-hidden={!desktopSidebarOpen}
         >
-          {renderHistoryList()}
+          <div className="w-64 h-full flex flex-col">{renderHistoryList()}</div>
         </aside>
       )}
 
@@ -526,10 +659,29 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
 
         {/* 桌面端或阅读器抽屉顶栏 */}
         <div
-          className={`${variant === 'page' ? 'hidden md:flex ' : 'flex '}px-3 md:px-4 py-2.5 md:py-3 border-b items-center justify-between gap-2 shrink-0`}
+          className={`${variant === 'page' ? 'hidden md:flex ' : 'flex '}px-3 md:px-4 py-2.5 border-b items-center justify-between gap-2 shrink-0`}
           style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
         >
           <div className="flex items-center gap-2 min-w-0">
+            {variant === 'page' && (
+              <button
+                onClick={toggleDesktopSidebar}
+                className="w-8 h-8 rounded-xl border flex items-center justify-center shrink-0 hover:opacity-85 active:scale-95 transition-all"
+                style={{
+                  backgroundColor: 'var(--bg)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-secondary)',
+                }}
+                title={desktopSidebarOpen ? '收起对话栏 (Ctrl+B)' : '展开对话栏 (Ctrl+B)'}
+                aria-label={desktopSidebarOpen ? '收起对话栏' : '展开对话栏'}
+              >
+                {desktopSidebarOpen ? (
+                  <PanelLeftClose className="w-4 h-4" />
+                ) : (
+                  <PanelLeftOpen className="w-4 h-4" />
+                )}
+              </button>
+            )}
             <div
               className="w-7 h-7 rounded-xl flex items-center justify-center text-white shrink-0"
               style={{ backgroundColor: 'var(--accent)' }}
@@ -545,31 +697,37 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
           </div>
 
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            {variant === 'page' && (
+            {isSidePanel && (
               <button
                 onClick={() => {
                   triggerHaptic()
                   setShowHistoryMobile((v) => !v)
                 }}
-                className="md:hidden h-8 px-2 rounded-xl border text-[11px] flex items-center gap-1 active:scale-95"
-                style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+                className="h-8 px-2 sm:px-2.5 rounded-xl border text-[11px] font-medium flex items-center gap-1 hover:opacity-85 active:scale-95"
+                style={
+                  showHistoryMobile
+                    ? { backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
+                    : { backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }
+                }
                 title="对话记录"
               >
                 <MessageSquare className="w-3.5 h-3.5" />
-                <span>记录</span>
+                <span className="hidden sm:inline">记录</span>
               </button>
             )}
 
-            <button
-              onClick={handleNewConversationClick}
-              className="h-8 px-2 sm:px-2.5 rounded-xl border text-[11px] font-medium flex items-center gap-1 hover:opacity-85 active:scale-95"
-              style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
-              title="开启新对话"
-              aria-label="开启新对话"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">新对话</span>
-            </button>
+            {(isSidePanel || !desktopSidebarOpen) && (
+              <button
+                onClick={handleNewConversationClick}
+                className="h-8 px-2 sm:px-2.5 rounded-xl border text-[11px] font-medium flex items-center gap-1 hover:opacity-85 active:scale-95"
+                style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+                title="开启新对话"
+                aria-label="开启新对话"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">新对话</span>
+              </button>
+            )}
 
             {onOpenTranslationSettings && (
               <button
@@ -605,23 +763,44 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               <span className="sm:hidden">设置</span>
             </button>
 
-            {variant === 'drawer' && onClose && (
-              <button onClick={onClose} className="p-1.5 rounded-xl hover:opacity-75" aria-label="关闭 AI 助手">
+            {variant === 'split' && (
+              <button
+                onClick={toggleExpandDrawer}
+                className="hidden md:flex w-8 h-8 rounded-xl border items-center justify-center hover:opacity-80 active:scale-95"
+                style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                title={
+                  isDrawerExpanded
+                    ? '回缩至展开前宽幅'
+                    : '加宽 AI 对话栏（再次点击精准回到当前宽幅）'
+                }
+                aria-label={isDrawerExpanded ? '回缩至展开前宽幅' : '加宽 AI 对话栏'}
+              >
+                {isDrawerExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              </button>
+            )}
+
+            {isSidePanel && onClose && (
+              <button
+                onClick={onClose}
+                className="w-8 h-8 rounded-xl flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                title="关闭 AI 助手 (Esc)"
+                aria-label="关闭 AI 助手"
+              >
                 <X className="w-4 h-4" />
               </button>
             )}
           </div>
         </div>
 
-        {/* 移动端历史对话抽屉 */}
-        {variant === 'page' && showHistoryMobile && (
+        {/* 历史对话滑出栏（移动端页面模式 + 底部抽屉模式通用） */}
+        {showHistoryMobile && (
           <div
-            className="md:hidden absolute inset-0 z-20 flex bg-black/40"
+            className={`${variant === 'page' ? 'md:hidden ' : ''}absolute inset-0 z-20 flex bg-black/25`}
             onClick={() => setShowHistoryMobile(false)}
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-72 max-w-[82vw] h-full border-r shadow-2xl"
+              className="w-72 max-w-[82%] h-full border-r shadow-2xl"
               style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
             >
               {renderHistoryList()}
@@ -675,7 +854,8 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
         )}
 
         {/* 消息流 */}
-        <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-4">
+        <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-4 md:px-6">
+          <div className={`space-y-4 ${variant === 'page' ? 'max-w-4xl xl:max-w-5xl mx-auto w-full min-h-full flex flex-col' : ''}`}>
           {!isConfigured && (
             <div
               className="p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
@@ -698,15 +878,21 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
           )}
 
           {messages.length === 0 ? (
-            <div className="py-8 flex flex-col items-center text-center space-y-4 max-w-md mx-auto">
+            <div
+              className={`${
+                variant === 'page'
+                  ? 'my-auto py-8 max-w-2xl'
+                  : 'py-6 max-w-lg'
+              } flex flex-col items-center text-center space-y-4 mx-auto w-full`}
+            >
               <div
                 className="w-12 h-12 rounded-2xl flex items-center justify-center shadow-sm"
                 style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
               >
                 <Sparkles className="w-6 h-6" />
               </div>
-              <div className="space-y-1">
-                <h3 className="font-serif font-bold text-base">
+              <div className="space-y-1.5">
+                <h3 className="font-serif font-bold text-base md:text-lg">
                   {readingContext?.selectedText ? '针对所选段落向 AI 提问' : '与 AI 探讨哲学原典'}
                 </h3>
                 <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
@@ -716,18 +902,18 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                 </p>
               </div>
               {!readingContext?.selectedText && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full text-left pt-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full text-left pt-1">
                   {QUICK_PROMPTS_GENERAL.map((q) => (
                     <button
                       key={q.label}
                       onClick={() => handleSend(q.prompt)}
-                      className="p-3 rounded-xl border text-xs transition-all hover:opacity-90 active:scale-[0.99]"
+                      className="p-3.5 rounded-xl border text-xs transition-all hover:opacity-90 hover:translate-y-[-1px] active:scale-[0.99]"
                       style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
                     >
-                      <div className="font-semibold mb-0.5" style={{ color: 'var(--accent)' }}>
+                      <div className="font-semibold mb-1" style={{ color: 'var(--accent)' }}>
                         {q.label}
                       </div>
-                      <div className="text-[11px] line-clamp-2" style={{ color: 'var(--text-muted)' }}>
+                      <div className="text-[11px] line-clamp-2 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                         {q.prompt}
                       </div>
                     </button>
@@ -741,7 +927,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
               return (
                 <div key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
                   <div
-                    className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed border select-text ${
+                    className={`max-w-[92%] sm:max-w-[84%] md:max-w-[78%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed border select-text ${
                       isUser ? 'rounded-br-md' : 'rounded-bl-md'
                     }`}
                     style={
@@ -810,55 +996,82 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
             })
           )}
           <div ref={listEndRef} />
+          </div>
         </div>
 
-        {/* 底部输入栏 */}
+        {/* 底部输入栏（全端基础宽厚更舒展，多行自动向上平滑增高至约 6-7 行封顶并启用内部滚动） */}
         <div
-          className={`px-3 pt-2.5 border-t shrink-0 ${variant === 'drawer' ? 'safe-bottom pb-3' : 'pb-3'}`}
+          className={`px-3 md:px-5 pt-2.5 shrink-0 ${
+            isSidePanel ? 'border-t safe-bottom pb-3' : 'pb-3.5 md:pb-5'
+          }`}
           style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
         >
-          <div
-            className="flex items-end gap-2 p-1.5 pl-2.5 rounded-2xl border shadow-sm"
-            style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-strong)' }}
-          >
-            <textarea
-              ref={inputRef}
-              rows={1}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  handleSend()
-                }
-              }}
-              placeholder={
-                readingContext?.selectedText
-                  ? tx(uiLang, '针对选中内容继续追问…', 'Ask a follow-up on the selected passage…')
-                  : tx(uiLang, '输入你的哲学问题或阅读疑惑…', 'Ask a philosophical question or paste a passage…')
+          <div className={variant === 'page' ? 'max-w-4xl xl:max-w-5xl mx-auto w-full' : 'w-full'}>
+            <div
+              className="flex items-end gap-2.5 p-2 pl-3.5 rounded-2xl border shadow-sm transition-shadow focus-within:ring-2"
+              style={
+                {
+                  backgroundColor: 'var(--bg-card)',
+                  borderColor: 'var(--border-strong)',
+                  '--tw-ring-color': 'var(--accent-soft)',
+                } as React.CSSProperties
               }
-              className="flex-1 bg-transparent outline-none text-[13px] md:text-xs leading-relaxed resize-none max-h-28 px-1 py-1.5"
-              style={{ color: 'var(--text)' }}
-            />
-            {streaming ? (
-              <button
-                onClick={handleStop}
-                className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0 active:scale-95"
-                style={{ backgroundColor: '#ef4444' }}
-                title="停止生成"
+            >
+              <textarea
+                ref={inputRef}
+                rows={1}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    handleSend()
+                  }
+                }}
+                placeholder={
+                  readingContext?.selectedText
+                    ? tx(uiLang, '针对选中内容继续追问…', 'Ask a follow-up on the selected passage…')
+                    : tx(uiLang, '输入你的哲学问题或阅读疑惑…', 'Ask a philosophical question or paste a passage…')
+                }
+                className="flex-1 bg-transparent outline-none text-[13.5px] leading-[1.6] resize-none px-1 py-1.5"
+                style={{
+                  color: 'var(--text)',
+                  minHeight: variant === 'drawer' ? '42px' : '48px',
+                  maxHeight: variant === 'drawer' ? '144px' : '188px',
+                }}
+              />
+              {streaming ? (
+                <button
+                  onClick={handleStop}
+                  className="w-10 h-10 mb-0.5 rounded-xl flex items-center justify-center text-white shrink-0 active:scale-95 transition-transform"
+                  style={{ backgroundColor: '#ef4444' }}
+                  title="停止生成"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                </button>
+              ) : (
+                <button
+                  onClick={() => handleSend()}
+                  disabled={!input.trim()}
+                  className="w-10 h-10 mb-0.5 rounded-xl flex items-center justify-center text-white shrink-0 disabled:opacity-35 active:scale-95 transition-transform"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                  title="发送 (Enter)"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            {variant === 'page' && (
+              <div
+                className="hidden md:flex items-center justify-center gap-3 mt-1.5 text-[10.5px] select-none"
+                style={{ color: 'var(--text-muted)' }}
               >
-                <Square className="w-3.5 h-3.5 fill-current" />
-              </button>
-            ) : (
-              <button
-                onClick={() => handleSend()}
-                disabled={!input.trim()}
-                className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0 disabled:opacity-35 active:scale-95"
-                style={{ backgroundColor: 'var(--accent)' }}
-                title="发送"
-              >
-                <Send className="w-4 h-4" />
-              </button>
+                <span>Ctrl+B 收起/展开对话栏</span>
+                <span>·</span>
+                <span>Enter 发送</span>
+                <span>·</span>
+                <span>Shift+Enter 换行</span>
+              </div>
             )}
           </div>
         </div>
@@ -870,18 +1083,69 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     return <div className="h-full w-full overflow-hidden">{body}</div>
   }
 
-  // Reader 侧边/底部抽屉模式
+  // 桌面端阅读器并排分栏模式：左读原典、右问 AI，拖动中间分隔线时左侧正文宽度与排版实时自适应重排，零遮挡、零虚化
+  if (variant === 'split') {
+    return (
+      <aside
+        onClick={(e) => e.stopPropagation()}
+        className="relative h-full shrink-0 border-l flex flex-col overflow-hidden animate-drawer-right z-10"
+        style={{
+          width: `${drawerWidthVw}vw`,
+          minWidth: '320px',
+          maxWidth: '62vw',
+          borderColor: 'var(--border-strong)',
+          backgroundColor: 'var(--bg)',
+        }}
+      >
+        {/* 中间分栏拖拽手柄（左右拖动实时同步调整正文与 AI 栏宽幅） */}
+        <div
+          onPointerDown={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            resizeStateRef.current = { startX: e.clientX, startVw: drawerWidthVw }
+            setResizingDrawer(true)
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation()
+            toggleExpandDrawer()
+          }}
+          title="左右拖拽调整分栏宽幅（双击快速切换标准/均分）"
+          className="absolute left-0 inset-y-0 w-3 z-30 cursor-col-resize flex items-center justify-start group select-none"
+        >
+          <div
+            className="w-[3px] h-full transition-colors duration-150"
+            style={{
+              backgroundColor: resizingDrawer ? 'var(--accent)' : 'transparent',
+            }}
+          />
+          <span
+            className="w-1 h-12 rounded-full -ml-[2px] transition-all duration-150 opacity-35 group-hover:opacity-100"
+            style={{
+              backgroundColor: resizingDrawer ? 'var(--accent)' : 'var(--text-muted)',
+            }}
+          />
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-hidden">{body}</div>
+      </aside>
+    )
+  }
+
+  // 移动端底部抽屉模式
   return (
     <div
-      className="fixed inset-0 z-[65] flex justify-end items-end md:items-stretch bg-black/45 backdrop-blur-[1px] animate-backdrop-in"
+      className="fixed inset-0 z-[65] flex justify-end items-end bg-black/40 backdrop-blur-[1px] animate-backdrop-in"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full md:w-[440px] lg:w-[480px] h-[84vh] md:h-full rounded-t-3xl md:rounded-none md:border-l border-t md:border-t-0 shadow-2xl overflow-hidden animate-sheet-up"
-        style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--bg)' }}
+        className="relative w-full h-[84vh] rounded-t-3xl border-t flex flex-col overflow-hidden animate-sheet-up shadow-2xl"
+        style={{
+          borderColor: 'var(--border-strong)',
+          backgroundColor: 'var(--bg)',
+        }}
       >
-        {body}
+        <div className="flex-1 min-h-0 overflow-hidden">{body}</div>
       </div>
     </div>
   )

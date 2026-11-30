@@ -87,6 +87,7 @@ interface ReaderViewProps {
   onUpdateSettings: (partial: Partial<ReaderSettings>) => void
   onResetSettings: () => void
   isFullscreen: boolean
+  isWindowFullscreen?: boolean
   onToggleFullscreen: (next?: boolean) => void
   radio: RadioState
   highlights: HighlightItem[]
@@ -147,6 +148,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onUpdateSettings,
   onResetSettings,
   isFullscreen,
+  isWindowFullscreen = false,
   onToggleFullscreen,
   radio,
   highlights,
@@ -272,12 +274,39 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1024,
     height: typeof window !== 'undefined' ? window.innerHeight : 768,
   })
+  const [windowWidth, setWindowWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1024
+  )
 
-  const isMobileTapMode = getPlatform() === 'android' || viewportSize.width < 768
+  useEffect(() => {
+    const onWinResize = () => setWindowWidth(window.innerWidth)
+    window.addEventListener('resize', onWinResize)
+    return () => window.removeEventListener('resize', onWinResize)
+  }, [])
+
+  // 仅依据窗口真实宽度判断是否进入移动端轻点模式，避免桌面端拉开右侧 AI 分栏导致正文列窄于 768px 时误切手机模式
+  const isMobileTapMode = getPlatform() === 'android' || windowWidth < 768
 
   const [pageIdx, setPageIdx] = useState(0)
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const articleRef = useRef<HTMLElement | null>(null)
+  const translateMenuRef = useRef<HTMLDivElement | null>(null)
+
+  const isAnyFullscreen = isFullscreen || isWindowFullscreen
+  const dockTocEffective = settings.dockTocOnWide && (!aiDrawerOpen || windowWidth >= 1520)
+
+  // 点击外部（含右侧 AI 分栏内）自动收起翻译下拉卡片
+  useEffect(() => {
+    if (!showTranslateMenu) return
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null
+      if (translateMenuRef.current && target && !translateMenuRef.current.contains(target)) {
+        setShowTranslateMenu(false)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    return () => document.removeEventListener('mousedown', onPointerDown)
+  }, [showTranslateMenu])
   const blockRefs = useRef<Map<number, HTMLDivElement>>(new Map())
   const activeTocItemRef = useRef<HTMLDivElement | null>(null)
   const saveProgressTimerRef = useRef<number | null>(null)
@@ -519,13 +548,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       settings.columnWidth === 'narrow'
         ? 576
         : settings.columnWidth === 'wide'
-        ? 896
+        ? 960
         : settings.columnWidth === 'spread'
         ? 1140
-        : isFullscreen
-        ? 768
-        : 672
-    const padX = viewportSize.width < 640 ? 40 : 96
+        : 700
+    const padX =
+      viewportSize.width < 560
+        ? 40
+        : viewportSize.width < 820
+        ? 56
+        : viewportSize.width < 1180
+        ? 80
+        : 112
     const usableW = Math.max(240, Math.min(viewportSize.width - padX, maxColPx))
     const colW = isTwoCol ? (usableW - 72) / 2 : usableW
     const usableH = Math.max(260, viewportSize.height - (isMobileTapMode ? 135 : isFullscreen ? 150 : 210))
@@ -688,7 +722,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         e.preventDefault()
         onToggleFullscreen()
       } else if (e.key === 'Escape') {
-        if (activeGlossaryModal) setActiveGlossaryModal(null)
+        if (aiDrawerOpen) setAiDrawerOpen(false)
+        else if (activeGlossaryModal) setActiveGlossaryModal(null)
         else if (footnotePopup) setFootnotePopup(null)
         else if (showInBookSearch) setShowInBookSearch(false)
         else if (noteComposer) setNoteComposer(null)
@@ -719,6 +754,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     settings.volumeKeyTurn,
     isFullscreen,
     onToggleFullscreen,
+    aiDrawerOpen,
     noteComposer,
     inspectHighlight,
     selectionMenu,
@@ -945,19 +981,34 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   )
 
   const fontClass =
-    settings.fontFamily === 'serif' ? 'font-serif' : settings.fontFamily === 'kai' ? 'font-kai' : 'font-sans'
+    settings.fontFamily === 'serif'
+      ? 'font-serif'
+      : settings.fontFamily === 'kai'
+      ? 'font-kai'
+      : settings.fontFamily === 'wenkai'
+      ? 'font-wenkai'
+      : 'font-sans'
 
   const isSpread = settings.columnWidth === 'spread'
   const colMaxWidth =
     settings.columnWidth === 'narrow'
       ? 'max-w-xl'
       : settings.columnWidth === 'wide'
-      ? 'max-w-4xl'
+      ? 'max-w-[960px]'
       : isSpread
       ? 'max-w-[1260px]'
-      : isFullscreen
-      ? 'max-w-3xl'
-      : 'max-w-2xl'
+      : 'max-w-[700px]'
+
+  // 按实际可用阅读区宽度（含分栏、目录常驻与全屏状态）动态计算黄金呼吸边距
+  const adaptiveReaderPadX = isMobileTapMode
+    ? 'px-5'
+    : viewportSize.width < 560
+    ? 'px-5'
+    : viewportSize.width < 820
+    ? 'px-7'
+    : viewportSize.width < 1180
+    ? 'px-10'
+    : 'px-14'
 
   const clearNativeSelection = () => {
     try {
@@ -1566,7 +1617,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   return (
     <div
       className="h-full flex flex-col relative overflow-hidden select-none"
-      style={{ backgroundColor: isFullscreen ? 'var(--bg-elevated)' : 'var(--bg)' }}
+      style={{ backgroundColor: isAnyFullscreen ? 'var(--bg-elevated)' : 'var(--bg)' }}
     >
       {/* 全屏模式下顶部鼠标热区 */}
       {isFullscreen && (
@@ -1576,7 +1627,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         />
       )}
 
-      {/* 阅读顶部沉浸工具条（上框）：桌面常规常驻（z-20 避让顶栏主题下拉菜单）；全屏或手机版 APK 轻点屏幕平滑弹出/收回 */}
+      {/* 阅读顶部沉浸工具条（上框）：桌面常规常驻（z-30 低于顶栏 z-40、高于分栏 AI z-10，彻底避免翻译下拉面板被 AI 分栏遮挡） */}
       <div
         onMouseLeave={() => isFullscreen && !isMobileTapMode && setFsHeaderVisible(false)}
         onClick={(e) => e.stopPropagation()}
@@ -1586,13 +1637,25 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               ? 'fixed top-0 inset-x-0 z-30 translate-y-0 opacity-100 shadow-lg'
               : 'fixed top-0 inset-x-0 z-30 -translate-y-full opacity-0 pointer-events-none'
             : isFullscreen
-            ? fsHeaderVisible || showSettings || showToc || showInBookSearch
+            ? fsHeaderVisible || showSettings || showToc || showInBookSearch || showTranslateMenu
               ? 'fixed top-0 inset-x-0 z-30 translate-y-0 opacity-100 shadow-lg'
               : 'fixed top-0 inset-x-0 z-30 -translate-y-full opacity-0 pointer-events-none'
-            : 'relative z-20'
+            : 'relative z-30'
         }`}
         style={{ backgroundColor: 'var(--bg-glass)', borderColor: 'var(--border)', backdropFilter: 'blur(18px)' }}
       >
+        {/* 极细阅读进度指示线 */}
+        {!isMobileTapMode && (
+          <div className="absolute bottom-0 inset-x-0 h-[2px] pointer-events-none overflow-hidden">
+            <div
+              className="h-full transition-[width] duration-200 ease-out opacity-70"
+              style={{
+                width: `${Math.max(0, Math.min(100, isPaginated ? Math.round(((pageIdx + 1) / Math.max(1, pages.length)) * 100) : scrollPct))}%`,
+                backgroundColor: 'var(--accent)',
+              }}
+            />
+          </div>
+        )}
         <div className="flex items-center gap-1.5 md:gap-2 min-w-0 flex-1">
           <button
             onClick={() => {
@@ -1654,7 +1717,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           </button>
 
           {/* 翻译功能按钮（桌面端带标签，移动端图标直达双语/翻译设置） */}
-          <div className="relative">
+          <div className="relative" ref={translateMenuRef}>
             <button
               onClick={() => {
                 triggerHaptic()
@@ -1751,14 +1814,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             )}
           </div>
 
-          {/* AI 伴读助手按钮（桌面端工具栏直达） */}
+          {/* AI 伴读助手按钮（桌面端工具栏直达，再次点击可收起） */}
           {!isMobileTapMode && (
             <button
               onClick={() => {
-                setAiQuoteContext(null)
-                setAiDrawerOpen(true)
-                setShowSettings(false)
-                setShowTranslateMenu(false)
+                setAiDrawerOpen((prev) => {
+                  const next = !prev
+                  if (next) {
+                    setAiQuoteContext(null)
+                    setShowSettings(false)
+                    setShowTranslateMenu(false)
+                    if (windowWidth < 1520) setShowToc(false)
+                  }
+                  return next
+                })
               }}
               className="px-2.5 py-1.5 rounded-full text-[11px] font-medium flex items-center gap-1 transition-all border"
               style={
@@ -1766,7 +1835,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   ? { backgroundColor: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)' }
                   : { backgroundColor: 'var(--accent-soft)', color: 'var(--accent)', borderColor: 'transparent' }
               }
-              title="打开 AI 哲思伴读助手"
+              title={aiDrawerOpen ? '收起 AI 哲思伴读助手 (Esc)' : '打开 AI 哲思伴读助手'}
             >
               <Bot className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">AI 助手</span>
@@ -1842,9 +1911,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
       {/* 主体容器 */}
       <div className="flex-1 min-h-0 flex overflow-hidden relative">
-        {showToc && meta && settings.dockTocOnWide && (
+        {showToc && meta && dockTocEffective && (
           <aside
-            className="hidden xl:flex w-72 shrink-0 h-full border-r flex-col z-20"
+            className="hidden xl:flex w-72 shrink-0 h-full border-r flex-col z-10"
             style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
           >
             {renderTocBody()}
@@ -1856,12 +1925,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           onScroll={handleScroll}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
-          className={`flex-1 overflow-y-auto relative transition-all duration-300 ${
+          className={`flex-1 min-w-0 overflow-y-auto relative transition-colors duration-200 ${adaptiveReaderPadX} ${
             isMobileTapMode
-              ? 'px-5 pt-6 pb-20 safe-top'
-              : isFullscreen
-              ? 'px-4 md:px-12 lg:px-16 py-8 md:py-12 pb-28'
-              : 'px-4 md:px-10 pt-6 md:pt-8 pb-36'
+              ? 'pt-6 pb-20 safe-top'
+              : isAnyFullscreen
+              ? 'py-7 md:py-10 pb-28'
+              : 'pt-6 md:pt-8 pb-36'
           }`}
           onClick={(e) => {
             const target = e.target as HTMLElement | null
@@ -1947,9 +2016,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             <article
               ref={articleRef}
               onClick={handleArticleClick}
-              className={`mx-auto ${colMaxWidth} ${fontClass} reader-prose select-text animate-float-in transition-all duration-300 ${
-                isFullscreen || isSpread
-                  ? 'reader-book-sheet px-6 sm:px-10 md:px-14 lg:px-16 py-8 md:py-12'
+              className={`mx-auto ${colMaxWidth} ${fontClass} reader-prose select-text animate-float-in transition-colors duration-200 ${
+                isAnyFullscreen || isSpread
+                  ? viewportSize.width < 760
+                    ? 'reader-book-sheet px-5 sm:px-7 py-6 md:py-8'
+                    : viewportSize.width < 1100
+                    ? 'reader-book-sheet px-8 md:px-11 py-8 md:py-10'
+                    : 'reader-book-sheet px-10 md:px-14 lg:px-16 py-9 md:py-12'
                   : ''
               }`}
             >
@@ -2065,7 +2138,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
               {/* 纯净正文内容块：取消整段点击选中、取消左侧朗读键，原生支持任意手动划词划线与批注 */}
               <div
-                className={isSpread ? 'reader-spread-columns' : ''}
+                className={isSpread && viewportSize.width >= 1024 ? 'reader-spread-columns' : ''}
                 style={{ fontSize: `${effectiveFontSize}px`, lineHeight: settings.lineHeight }}
               >
                 {visibleBlocks.map((blk) => {
@@ -2548,11 +2621,13 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
           )}
 
-          {/* 全屏沉浸模式右下角悬浮进度与退出全屏胶囊（桌面端专属） */}
+          {/* 全屏沉浸模式悬浮进度与退出全屏胶囊（桌面端专属；AI 分栏展开时移至左下角避免遮挡发送键） */}
           {isFullscreen && !isMobileTapMode && (
             <div
               onClick={(e) => e.stopPropagation()}
-              className="fixed bottom-4 right-5 z-30 px-3 py-1.5 rounded-full border flex items-center gap-2.5 text-[11px] font-mono shadow-lg transition-opacity opacity-70 hover:opacity-100 select-none"
+              className={`fixed bottom-4 ${
+                aiDrawerOpen ? 'left-5' : 'right-5'
+              } z-30 px-3 py-1.5 rounded-full border flex items-center gap-2.5 text-[11px] font-mono shadow-lg transition-opacity opacity-70 hover:opacity-100 select-none`}
               style={{
                 backgroundColor: 'var(--bg-glass)',
                 borderColor: 'var(--border-strong)',
@@ -2572,6 +2647,46 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             </div>
           )}
         </div>
+
+        {/* 桌面端嵌入式右侧分栏 AI 助手：拖动中缝调宽时左侧正文实时自适应宽度重排，零遮挡零虚化 */}
+        {aiDrawerOpen && !isMobileTapMode && (
+          <AiAssistantPanel
+            variant="split"
+            aiSettings={aiSettings}
+            conversations={aiConversations}
+            onSaveConversations={onSaveAiConversations}
+            readingContext={
+              {
+                bookId,
+                bookTitle: meta?.title,
+                author: meta?.author,
+                chapterIndex,
+                chapterTitle: chapter?.title,
+                selectedText: aiQuoteContext?.text,
+              } as AiReadingContext
+            }
+            onClearQuote={() => setAiQuoteContext(null)}
+            onOpenAiSettings={onOpenAiSettings}
+            onOpenTranslationSettings={onOpenTranslationSettings}
+            onSaveAsNote={(aiReply, quote) => {
+              if (!meta || !chapter) return
+              const targetText = quote || aiQuoteContext?.text || chapter.title
+              const targetBlk = aiQuoteContext?.blockIndex ?? 0
+              setNoteComposer({
+                mode: 'new',
+                spans: aiQuoteContext?.spans,
+                blockIndex: targetBlk,
+                startOffset: aiQuoteContext?.startOffset,
+                endOffset: aiQuoteContext?.endOffset,
+                text: targetText,
+                color: 'indigo',
+                style: highlightStyle,
+                note: `【AI 解读】\n${aiReply}`,
+              })
+            }}
+            onClose={() => setAiDrawerOpen(false)}
+          />
+        )}
       </div>
 
       {/* 手动划词工具栏（完整实现图一双排结构：上排 复制/搜索/翻译/朗读/批注/AI/金句卡；下排 删除/荧光高亮/下划线/5色圆点） */}
@@ -3465,7 +3580,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       {/* 左侧目录抽屉 */}
       {showToc && meta && (
         <div
-          className={`${settings.dockTocOnWide ? 'xl:hidden' : ''} fixed inset-0 z-50 flex bg-black/45 backdrop-blur-[2px]`}
+          className={`${dockTocEffective ? 'xl:hidden' : ''} fixed inset-0 z-50 flex bg-black/45 backdrop-blur-[2px]`}
           onClick={() => setShowToc(false)}
         >
           <aside
@@ -3491,7 +3606,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             className={
               isMobileTapMode
                 ? 'fixed inset-x-0 bottom-0 z-50 max-h-[82vh] overflow-y-auto overscroll-contain rounded-t-3xl border-t px-5 pt-2.5 pb-6 safe-bottom shadow-2xl space-y-4 animate-sheet-up'
-                : `fixed right-3 md:right-6 ${isFullscreen ? 'top-16' : 'top-[108px]'} z-40 w-80 max-w-[92vw] max-h-[78vh] overflow-y-auto overscroll-contain rounded-2xl border p-4 shadow-2xl space-y-4 animate-float-in`
+                : `fixed right-3 md:right-6 ${isFullscreen ? 'top-16' : 'top-[108px]'} z-50 w-80 max-w-[92vw] max-h-[78vh] overflow-y-auto overscroll-contain rounded-2xl border p-4 shadow-2xl space-y-4 animate-float-in`
             }
             style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-strong)' }}
             onClick={(e) => e.stopPropagation()}
@@ -3550,13 +3665,14 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
               ))}
             </div>
 
-            {/* 字体族（使用各自真实离线字形即时预览） */}
-            <div className="grid grid-cols-3 gap-2">
+            {/* 字体族（4 款离线/系统字形即时预览） */}
+            <div className="grid grid-cols-4 gap-1.5">
               {(
                 [
-                  ['serif', '典雅宋体', 'font-serif'],
-                  ['sans', '现代黑体', 'font-sans'],
-                  ['kai', '楷书古韵', 'font-kai'],
+                  ['serif', '宋体', 'font-serif'],
+                  ['sans', '微软雅黑', 'font-sans'],
+                  ['kai', '楷书', 'font-kai'],
+                  ['wenkai', '文楷', 'font-wenkai'],
                 ] as const
               ).map(([id, label, previewCls]) => (
                 <button
@@ -3568,7 +3684,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       notifyToast(`已切换字体：${label}`)
                     }
                   }}
-                  className={`py-2 px-1.5 rounded-xl text-xs font-medium border transition-colors active:scale-95 flex flex-col items-center gap-0.5 ${previewCls}`}
+                  className={`py-2 px-1 rounded-xl text-xs font-medium border transition-colors active:scale-95 flex flex-col items-center gap-0.5 ${previewCls}`}
                   style={
                     settings.fontFamily === id
                       ? { backgroundColor: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)' }
@@ -3576,7 +3692,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                   }
                 >
                   <span className="text-[15px] leading-tight">哲思</span>
-                  <span className="text-[11px] opacity-90">{label}</span>
+                  <span className="text-[10px] leading-tight whitespace-nowrap opacity-90">{label}</span>
                 </button>
               ))}
             </div>
@@ -3833,7 +3949,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             className={
               isMobileTapMode
                 ? 'fixed inset-x-0 top-0 z-50 max-h-[82vh] rounded-b-3xl border-b shadow-2xl flex flex-col overflow-hidden font-sans safe-top animate-float-in'
-                : `fixed right-3 md:right-6 ${isFullscreen ? 'top-16' : 'top-[108px]'} z-40 w-96 max-w-[94vw] max-h-[74vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden animate-float-in font-sans`
+                : `fixed right-3 md:right-6 ${isFullscreen ? 'top-16' : 'top-[108px]'} z-50 w-96 max-w-[94vw] max-h-[74vh] rounded-2xl border shadow-2xl flex flex-col overflow-hidden animate-float-in font-sans`
             }
             style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-strong)' }}
           >
@@ -4055,8 +4171,8 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         />
       )}
 
-      {/* 阅读器内嵌 AI 哲思伴读抽屉（支持选中内容问 AI & 一键将 AI 回复存入批注） */}
-      {aiDrawerOpen && (
+      {/* 移动端阅读器内嵌 AI 哲思伴读底部抽屉（桌面端已由上方主体容器右侧实时分栏承接） */}
+      {aiDrawerOpen && isMobileTapMode && (
         <AiAssistantPanel
           variant="drawer"
           aiSettings={aiSettings}

@@ -258,6 +258,8 @@ interface UploadBookModalProps {
   initialZone: BookLang
   initialCategory: string
   initialCollectionIds: string[]
+  initialFiles?: StagedUploadFile[]
+  activeCustomZoneName?: string
   zhCategories: PublicCategoryDef[]
   enCategories: PublicCategoryDef[]
   userCollections: UserCollection[]
@@ -276,6 +278,8 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
   initialZone,
   initialCategory,
   initialCollectionIds,
+  initialFiles,
+  activeCustomZoneName,
   zhCategories,
   enCategories,
   userCollections,
@@ -289,12 +293,30 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
     return initialList.some((c) => c.id === initialCategory) ? initialCategory : initialList[0]?.id || '我的导入书架'
   })
   const [collectionIds, setCollectionIds] = useState<string[]>(initialCollectionIds)
-  const [files, setFiles] = useState<StagedUploadFile[]>([])
-  const [customTitle, setCustomTitle] = useState('')
+  const [files, setFiles] = useState<StagedUploadFile[]>(() => initialFiles || [])
+  const [customTitle, setCustomTitle] = useState(() =>
+    initialFiles && initialFiles.length === 1
+      ? initialFiles[0].name.replace(/\.(md|markdown|txt)$/i, '').trim()
+      : ''
+  )
   const [customAuthor, setCustomAuthor] = useState('')
+  const [showClassifyOptions, setShowClassifyOptions] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const pickerRef = useRef<HTMLInputElement | null>(null)
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onClose])
+
+  const currentCatLabel = catList.find((c) => c.id === category)?.shortLabel || category
+  const selectedColNames = userCollections
+    .filter((c) => collectionIds.includes(c.id))
+    .map((c) => c.name)
 
   const handleZoneChange = (next: BookLang) => {
     setZone(next)
@@ -360,9 +382,9 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
           <div className="flex items-center gap-2">
             <Upload className="w-5 h-5" style={{ color: 'var(--accent)' }} />
             <div>
-              <h3 className="font-serif font-bold text-base">上传图书并自由归类</h3>
+              <h3 className="font-serif font-bold text-base">导入本地图书</h3>
               <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                支持 .md / .txt 文本，可批量导入至任意公共分类与自建合集
+                支持 .md / .txt 文本，单本或批量拖入即可自动识别章节
               </p>
             </div>
           </div>
@@ -391,9 +413,11 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
           }}
         >
           <Upload className="w-6 h-6 mx-auto mb-1.5" style={{ color: 'var(--accent)' }} />
-          <div className="text-xs font-semibold">点击选择文件，或将 .md / .txt 拖入此处</div>
+          <div className="text-xs font-semibold">
+            {files.length > 0 ? '继续点击或拖入更多 .md / .txt 文件' : '点击选择本地文件，或直接将 .md / .txt 拖入此处'}
+          </div>
           <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-            支持一次多选批量上传，自动按标题切分目录
+            支持一次多选批量导入，自动按标题切分目录
           </div>
           <input
             ref={pickerRef}
@@ -470,96 +494,130 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
           </div>
         )}
 
-        {/* 语言分区选择 */}
-        <div className="space-y-1.5">
-          <label className="text-xs font-medium block" style={{ color: 'var(--text-secondary)' }}>
-            1. 归属语言分区
-          </label>
-          <div className="grid grid-cols-2 gap-2">
-            {(
-              [
-                { id: 'zh' as const, label: '中文区', desc: '中文原典 / 中英对照' },
-                { id: 'en' as const, label: '英文区', desc: 'English / 外文原著' },
-              ] as const
-            ).map((opt) => {
-              const active = zone === opt.id
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => handleZoneChange(opt.id)}
-                  className="p-2.5 rounded-xl border text-left transition-all"
-                  style={
-                    active
-                      ? { backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
-                      : { backgroundColor: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--text)' }
-                  }
-                >
-                  <div className="text-xs font-semibold">{opt.label}</div>
-                  <div className="text-[10px] opacity-75 mt-0.5">{opt.desc}</div>
-                </button>
-              )
-            })}
-          </div>
-        </div>
-
-        {/* 公共学派分类选择 */}
-        <div className="space-y-1.5">
-          <label className="text-xs font-medium block" style={{ color: 'var(--text-secondary)' }}>
-            2. 归属公共合集分类
-          </label>
-          <div className="flex flex-wrap gap-1.5">
-            {catList.map((c) => {
-              const active = category === c.id
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setCategory(c.id)}
-                  className="px-2.5 py-1.5 rounded-xl text-xs border transition-all active:scale-95"
-                  style={
-                    active
-                      ? { backgroundColor: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)', fontWeight: 600 }
-                      : { backgroundColor: 'var(--bg)', color: 'var(--text-secondary)', borderColor: 'var(--border)' }
-                  }
-                >
-                  {c.shortLabel}
-                </button>
-              )
-            })}
-          </div>
-        </div>
-
-        {/* 可选同时加入自建合集 */}
-        {userCollections.length > 0 && (
-          <div className="space-y-1.5">
-            <label className="text-xs font-medium block" style={{ color: 'var(--text-secondary)' }}>
-              3. 同时收入自建合集（可选）
-            </label>
-            <div className="flex flex-wrap gap-1.5">
-              {userCollections.map((col) => {
-                const checked = collectionIds.includes(col.id)
-                return (
-                  <button
-                    key={col.id}
-                    type="button"
-                    onClick={() => toggleCol(col.id)}
-                    className="px-2.5 py-1.5 rounded-full text-xs border flex items-center gap-1.5 transition-all active:scale-95"
-                    style={
-                      checked
-                        ? { backgroundColor: 'var(--gold)', color: '#fff', borderColor: 'var(--gold)', fontWeight: 600 }
-                        : { backgroundColor: 'var(--bg)', color: 'var(--text)', borderColor: 'var(--border-strong)' }
-                    }
-                  >
-                    <Folder className="w-3 h-3 shrink-0" />
-                    <span>{col.name}</span>
-                    {checked && <Check className="w-3 h-3 shrink-0" />}
-                  </button>
-                )
-              })}
+        {/* 智能默认归属摘要条（默认按当前浏览位置自动归类，按需展开修改） */}
+        <div
+          className="rounded-xl border px-3.5 py-2.5 space-y-3"
+          style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex items-center gap-2 text-xs">
+              <Tag className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+              <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
+                导入位置：
+                <strong style={{ color: 'var(--text)' }}>
+                  {activeCustomZoneName
+                    ? `${activeCustomZoneName} · ${zone === 'en' ? '英文区' : '中文区'}`
+                    : `${zone === 'en' ? '英文区' : '中文区'} · ${currentCatLabel}`}
+                </strong>
+                {selectedColNames.length > 0 && (
+                  <span style={{ color: 'var(--gold)' }}> ＋ {selectedColNames.join('、')}</span>
+                )}
+              </span>
             </div>
+            <button
+              type="button"
+              onClick={() => setShowClassifyOptions((v) => !v)}
+              className="text-[11px] font-medium px-2 py-1 rounded-lg shrink-0 transition-colors hover:opacity-80"
+              style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              {showClassifyOptions ? '收起选项' : '调整归类'}
+            </button>
           </div>
-        )}
+
+          {showClassifyOptions && (
+            <div className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
+              {/* 语言分区 */}
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-medium shrink-0" style={{ color: 'var(--text-muted)' }}>
+                  语言区
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'zh' as const, label: '中文区' },
+                      { id: 'en' as const, label: '英文区' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = zone === opt.id
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleZoneChange(opt.id)}
+                        className="px-2.5 py-1 rounded-lg border text-xs font-medium transition-all"
+                        style={
+                          active
+                            ? { backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
+                            : { backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* 公共分类 */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-medium block" style={{ color: 'var(--text-muted)' }}>
+                  学派分类
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {catList.map((c) => {
+                    const active = category === c.id
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setCategory(c.id)}
+                        className="px-2.5 py-1 rounded-lg text-xs border transition-all active:scale-95"
+                        style={
+                          active
+                            ? { backgroundColor: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)', fontWeight: 600 }
+                            : { backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', borderColor: 'var(--border)' }
+                        }
+                      >
+                        {c.shortLabel}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* 自建合集 */}
+              {userCollections.length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-medium block" style={{ color: 'var(--text-muted)' }}>
+                    同时加入自建合集（可选）
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {userCollections.map((col) => {
+                      const checked = collectionIds.includes(col.id)
+                      return (
+                        <button
+                          key={col.id}
+                          type="button"
+                          onClick={() => toggleCol(col.id)}
+                          className="px-2.5 py-1 rounded-full text-xs border flex items-center gap-1 transition-all active:scale-95"
+                          style={
+                            checked
+                              ? { backgroundColor: 'var(--gold)', color: '#fff', borderColor: 'var(--gold)', fontWeight: 600 }
+                              : { backgroundColor: 'var(--bg-card)', color: 'var(--text)', borderColor: 'var(--border-strong)' }
+                          }
+                        >
+                          <Folder className="w-3 h-3 shrink-0" />
+                          <span>{col.name}</span>
+                          {checked && <Check className="w-3 h-3 shrink-0" />}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         <div className="flex items-center justify-end gap-2 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
           <button
@@ -575,7 +633,7 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
             className="px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm disabled:opacity-40 active:scale-95"
             style={{ backgroundColor: 'var(--accent)' }}
           >
-            {submitting ? '正在导入…' : `确认上传并归类${files.length > 0 ? ` (${files.length})` : ''}`}
+            {submitting ? '正在导入…' : `确认导入${files.length > 0 ? ` (${files.length})` : ''}`}
           </button>
         </div>
       </div>

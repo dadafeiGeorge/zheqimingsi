@@ -12,8 +12,10 @@ declare global {
       windowMaximize: () => void
       windowClose: () => void
       isMaximized: () => Promise<boolean>
+      isFullScreen?: () => Promise<boolean>
       onMaximizedChange: (cb: (max: boolean) => void) => () => void
       setFullScreen: (flag: boolean) => void
+      toggleFullScreen?: () => void
       onFullScreenChange: (cb: (fs: boolean) => void) => () => void
       setMinimizeToTray: (flag: boolean) => void
       setRadioActive?: (active: boolean) => void

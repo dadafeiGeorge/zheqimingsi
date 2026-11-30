@@ -13,12 +13,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   windowMaximize: () => ipcRenderer.send('win-maximize'),
   windowClose: () => ipcRenderer.send('win-close'),
   isMaximized: () => ipcRenderer.invoke('win-is-maximized'),
+  isFullScreen: () => ipcRenderer.invoke('win-is-fullscreen'),
   onMaximizedChange: (cb) => {
     const handler = (_ev, val) => cb(Boolean(val))
     ipcRenderer.on('win-maximized-changed', handler)
     return () => ipcRenderer.removeListener('win-maximized-changed', handler)
   },
   setFullScreen: (flag) => ipcRenderer.send('win-set-fullscreen', Boolean(flag)),
+  toggleFullScreen: () => ipcRenderer.send('win-toggle-fullscreen'),
   setMinimizeToTray: (flag) => ipcRenderer.send('set-minimize-to-tray', Boolean(flag)),
   setRadioActive: (active) => ipcRenderer.send('set-radio-active', Boolean(active)),
   onFullScreenChange: (cb) => {

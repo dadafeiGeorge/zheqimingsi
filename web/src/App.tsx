@@ -69,6 +69,10 @@ export default function App() {
   const [uiLang] = useUiLang()
   const [activeTab, setActiveTab] = useState<AppTab>('library')
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const [windowFullscreen, setWindowFullscreen] = useState(false)
+  const fullscreenTriggeredByReaderRef = useRef(false)
+  const windowFullscreenRef = useRef(false)
+  windowFullscreenRef.current = windowFullscreen
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   )
@@ -262,12 +266,24 @@ export default function App() {
       else if (cmd === 'next') radioEngine.nextSegment()
       else if (cmd === 'prev') radioEngine.prevSegmentOrChapter()
     })
+    window.electronAPI?.isFullScreen?.().then((fs) => {
+      setWindowFullscreen(Boolean(fs))
+    }).catch(() => {})
     const unsubFs = window.electronAPI?.onFullScreenChange?.((fs) => {
-      setIsFullscreen(fs)
+      setWindowFullscreen(fs)
+      if (!fs) {
+        fullscreenTriggeredByReaderRef.current = false
+        setIsFullscreen(false)
+      }
     })
     const onDomFs = () => {
       if (!window.electronAPI && !window.AndroidBridge) {
-        setIsFullscreen(Boolean(document.fullscreenElement))
+        const fs = Boolean(document.fullscreenElement)
+        setWindowFullscreen(fs)
+        if (!fs) {
+          fullscreenTriggeredByReaderRef.current = false
+          setIsFullscreen(false)
+        }
       }
     }
     document.addEventListener('fullscreenchange', onDomFs)
@@ -284,19 +300,48 @@ export default function App() {
       const next = typeof force === 'boolean' ? force : !isFullscreen
       setIsFullscreen(next)
       if (window.electronAPI?.setFullScreen) {
-        window.electronAPI.setFullScreen(next)
+        if (next) {
+          if (!windowFullscreenRef.current) {
+            fullscreenTriggeredByReaderRef.current = true
+            window.electronAPI.setFullScreen(true)
+          }
+        } else if (fullscreenTriggeredByReaderRef.current) {
+          fullscreenTriggeredByReaderRef.current = false
+          window.electronAPI.setFullScreen(false)
+        }
       } else if (window.AndroidBridge?.setImmersiveFullscreen) {
         window.AndroidBridge.setImmersiveFullscreen(next)
       } else {
         if (next && !document.fullscreenElement) {
+          fullscreenTriggeredByReaderRef.current = true
           document.documentElement.requestFullscreen?.().catch(() => {})
-        } else if (!next && document.fullscreenElement) {
+        } else if (!next && document.fullscreenElement && fullscreenTriggeredByReaderRef.current) {
+          fullscreenTriggeredByReaderRef.current = false
           document.exitFullscreen?.().catch(() => {})
         }
       }
     },
     [isFullscreen]
   )
+
+  // 桌面端全屏展开自动切至「舒展宽栏」，退回窗口模式自动切回「经典书页」
+  const effectiveDesktopFs = windowFullscreen || isFullscreen
+  const prevEffectiveDesktopFsRef = useRef<boolean>(effectiveDesktopFs)
+  useEffect(() => {
+    if (getPlatform() === 'android' || isCompactViewport) {
+      prevEffectiveDesktopFsRef.current = effectiveDesktopFs
+      return
+    }
+    if (prevEffectiveDesktopFsRef.current === effectiveDesktopFs) return
+    prevEffectiveDesktopFsRef.current = effectiveDesktopFs
+    const targetCol: ReaderSettings['columnWidth'] = effectiveDesktopFs ? 'wide' : 'medium'
+    setSettings((prev) => {
+      if (prev.columnWidth === targetCol) return prev
+      const next = { ...prev, columnWidth: targetCol }
+      saveReaderSettings(next)
+      return next
+    })
+  }, [effectiveDesktopFs, isCompactViewport])
 
   // 离开阅读页时自动退出沉浸全屏，避免导航栏被隐藏
   useEffect(() => {
@@ -616,10 +661,6 @@ export default function App() {
                 onSaveCustomZones={handleSaveCustomZones}
                 onOpenBook={handleOpenBook}
                 onPlayBookRadio={(id, ch) => handlePlayBookRadio(id, ch, 0)}
-                onLaunchRoamRadio={() => {
-                  navigateToTab('radio')
-                  radioEngine.tuneStation('roam')
-                }}
                 onLibraryChanged={refreshCatalog}
               />
             </div>
@@ -635,6 +676,7 @@ export default function App() {
                 onUpdateSettings={handleUpdateSettings}
                 onResetSettings={handleResetSettings}
                 isFullscreen={isFullscreen}
+                isWindowFullscreen={windowFullscreen}
                 onToggleFullscreen={handleToggleFullscreen}
                 radio={radio}
                 highlights={highlights}

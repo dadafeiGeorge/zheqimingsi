@@ -5,6 +5,7 @@ import {
   ArrowUpDown,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronRight,
   Clock,
   Folder,
@@ -14,13 +15,13 @@ import {
   Headphones,
   Heart,
   Languages,
+  Layers,
   LayoutGrid,
   List,
   MoreHorizontal,
   MoreVertical,
   Pencil,
   Plus,
-  Radio,
   RotateCcw,
   Search,
   Sparkles,
@@ -77,7 +78,6 @@ interface LibraryViewProps {
   onSaveCustomZones: (next: CustomReadingZone[]) => void
   onOpenBook: (bookId: string, chapterIndex?: number, blockIndex?: number) => void
   onPlayBookRadio: (bookId: string, chapterIndex?: number) => void
-  onLaunchRoamRadio: () => void
   onLibraryChanged: () => void
 }
 
@@ -139,7 +139,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onSaveCustomZones,
   onOpenBook,
   onPlayBookRadio,
-  onLaunchRoamRadio,
   onLibraryChanged,
 }) => {
   const [uiLang] = useUiLang()
@@ -184,6 +183,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     collectionId?: string
     name: string
     zone: CollectionZone
+    bookIds?: string[]
+    pickerQuery?: string
   } | null>(null)
   const [bookAssignTarget, setBookAssignTarget] = useState<BookCatalogItem | null>(null)
   const [quickNewName, setQuickNewName] = useState('')
@@ -196,6 +197,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     zone: BookLang
     category: string
     collectionIds: string[]
+    initialFiles?: StagedUploadFile[]
   } | null>(null)
   const [reclassifyTarget, setReclassifyTarget] = useState<BookCatalogItem | null>(null)
   const [managingPublicCat, setManagingPublicCat] = useState<{ id: string; zone: BookLang } | null>(null)
@@ -205,12 +207,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     mode: 'create' | 'rename'
     zoneId?: string
     name: string
+    bookIds?: string[]
+    pickerQuery?: string
   } | null>(null)
   const [managingZoneId, setManagingZoneId] = useState<string | null>(null)
   const [zonePickerQuery, setZonePickerQuery] = useState('')
   const [zonePickerLang, setZonePickerLang] = useState<'all' | 'zh' | 'en'>('all')
   const [showCustomZoneMenu, setShowCustomZoneMenu] = useState(false)
   const [showMobileAddMenu, setShowMobileAddMenu] = useState(false)
+  const [showDesktopAddMenu, setShowDesktopAddMenu] = useState(false)
+  const [desktopDropActive, setDesktopDropActive] = useState(false)
+  const desktopAddMenuRef = useRef<HTMLDivElement | null>(null)
+  const dragDepthRef = useRef<number>(0)
   const [confirmDeleteZoneId, setConfirmDeleteZoneId] = useState<string | null>(null)
   const setMobileShelfTarget = onChangeMobileShelfTarget
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
@@ -393,6 +401,26 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     return map
   }, [userCollections])
 
+  // 桌面端「新建 / 导入」下拉菜单点击外部或按 Esc 关闭
+  useEffect(() => {
+    if (!showDesktopAddMenu) return
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null
+      if (desktopAddMenuRef.current && target && !desktopAddMenuRef.current.contains(target)) {
+        setShowDesktopAddMenu(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowDesktopAddMenu(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [showDesktopAddMenu])
+
   // Android 返回键分层关闭弹窗（仅在书馆页激活时注册，绝不与阅读页/电台页互相干扰）
   useEffect(() => {
     if (!isActive || !showSortMenu) return
@@ -551,7 +579,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }, [books, zoneBooks, activeUserCollection, selectedCollection, favorites, sortBy, progressMap])
 
   /* ---------- 自建合集 CRUD 操作 ---------- */
-  const handleSubmitEditor = (openBookPickerAfter = false) => {
+  const handleSubmitEditor = () => {
     if (!editorModal) return
     const trimmed = editorModal.name.trim()
     if (!trimmed) {
@@ -568,11 +596,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         notifyToast('已存在同名合集，请换一个名称')
         return
       }
+      const pickedIds = Array.from(new Set(editorModal.bookIds || []))
       const newCol: UserCollection = {
         id: `col_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         name: trimmed,
         zone: editorModal.zone,
-        bookIds: [],
+        bookIds: pickedIds,
         createdAt: now,
         updatedAt: now,
       }
@@ -586,12 +615,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       handleSelectCollection(`${CUSTOM_PREFIX}${newCol.id}`)
       setMobileShelfTarget(`${CUSTOM_PREFIX}${newCol.id}`)
       setEditorModal(null)
-      notifyToast(`已创建合集「${trimmed}」`)
-      if (openBookPickerAfter) {
-        setManagePickerZone(newCol.zone === 'en' ? 'en' : newCol.zone === 'zh' ? 'zh' : 'all')
-        setManagePickerQuery('')
-        setManagingCollectionId(newCol.id)
-      }
+      notifyToast(
+        pickedIds.length > 0
+          ? `已创建合集「${trimmed}」并收入 ${pickedIds.length} 部典籍`
+          : `已创建合集「${trimmed}」`
+      )
     } else if (editorModal.collectionId) {
       if (
         userCollections.some(
@@ -677,7 +705,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }
 
   /* ---------- 自定义阅读区 CRUD 操作 ---------- */
-  const handleSubmitZoneEditor = (openBookPickerAfter = false) => {
+  const handleSubmitZoneEditor = () => {
     if (!zoneEditorModal) return
     const trimmed = zoneEditorModal.name.trim()
     if (!trimmed) {
@@ -698,10 +726,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         notifyToast('已存在同名阅读区，请换一个名称')
         return
       }
+      const pickedIds = Array.from(new Set(zoneEditorModal.bookIds || []))
       const newZone: CustomReadingZone = {
         id: `zone_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         name: trimmed,
-        bookIds: [],
+        bookIds: pickedIds,
         createdAt: now,
         updatedAt: now,
       }
@@ -709,12 +738,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       handleSelectZone(newZone.id)
       setMobileShelfTarget(null)
       setZoneEditorModal(null)
-      notifyToast(`已新增阅读区「${trimmed}」`)
-      if (openBookPickerAfter) {
-        setZonePickerLang('all')
-        setZonePickerQuery('')
-        setManagingZoneId(newZone.id)
-      }
+      notifyToast(
+        pickedIds.length > 0
+          ? `已新增阅读区「${trimmed}」并收入 ${pickedIds.length} 部典籍`
+          : `已新增阅读区「${trimmed}」`
+      )
     } else if (zoneEditorModal.zoneId) {
       if (
         customZones.some(
@@ -821,25 +849,43 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   }
 
-  const openUploadModal = (zoneOverride?: BookLang, catOverride?: string, colIdsOverride?: string[]) => {
+  const openUploadModal = (
+    zoneOverride?: BookLang,
+    catOverride?: string,
+    colIdsOverride?: string[],
+    initialFiles?: StagedUploadFile[]
+  ) => {
     const targetZone = zoneOverride || effectiveLangZone
-    const fallbackCats = targetZone === 'en' ? EN_CATEGORIES : ZH_CATEGORIES
     const defaultCat =
       catOverride ||
       (activePublicCategory && activePublicCategory.zone === targetZone
         ? activePublicCategory.id
-        : fallbackCats[0]?.id || '我的导入书架')
+        : '我的导入书架')
     const defaultCols =
       colIdsOverride !== undefined
         ? colIdsOverride
         : activeUserCollection
         ? [activeUserCollection.id]
         : []
-    setUploadModal({ zone: targetZone, category: defaultCat, collectionIds: defaultCols })
+    setUploadModal({ zone: targetZone, category: defaultCat, collectionIds: defaultCols, initialFiles })
   }
 
   const handleImportClick = () => {
     openUploadModal()
+  }
+
+  const handleLibraryFileDrop = async (fileList: FileList) => {
+    const arr = Array.from(fileList).filter((f) => /\.(md|markdown|txt)$/i.test(f.name))
+    if (arr.length === 0) {
+      notifyToast('请拖入 .md 或 .txt 格式的本地典籍文件')
+      return
+    }
+    const staged: StagedUploadFile[] = []
+    for (const f of arr) {
+      const content = await f.text()
+      staged.push({ name: f.name, content, size: f.size })
+    }
+    openUploadModal(undefined, undefined, undefined, staged)
   }
 
   const handleFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1041,6 +1087,41 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       )
     })
   }, [books, managePickerQuery, managePickerZone])
+
+  // 新建合集单步弹窗内的快速挑书列表
+  const editorPickerBooks = useMemo(() => {
+    if (!editorModal || editorModal.mode !== 'create') return []
+    const q = (editorModal.pickerQuery || '').trim().toLowerCase()
+    const targetZone = editorModal.zone
+    return books
+      .filter((b) => {
+        if (targetZone === 'zh' && getBookLang(b) !== 'zh') return false
+        if (targetZone === 'en' && getBookLang(b) !== 'en') return false
+        if (!q) return true
+        return (
+          b.title.toLowerCase().includes(q) ||
+          b.author.toLowerCase().includes(q) ||
+          b.category.toLowerCase().includes(q)
+        )
+      })
+      .slice(0, 60)
+  }, [books, editorModal])
+
+  // 新增阅读区单步弹窗内的快速挑书列表
+  const zoneCreatePickerBooks = useMemo(() => {
+    if (!zoneEditorModal || zoneEditorModal.mode !== 'create') return []
+    const q = (zoneEditorModal.pickerQuery || '').trim().toLowerCase()
+    return books
+      .filter((b) => {
+        if (!q) return true
+        return (
+          b.title.toLowerCase().includes(q) ||
+          b.author.toLowerCase().includes(q) ||
+          b.category.toLowerCase().includes(q)
+        )
+      })
+      .slice(0, 60)
+  }, [books, zoneEditorModal])
 
   // 为移动端「合集实体书架」预先计算每个合集的 2×2 真实迷你书封预览
   const toPreview = (list: BookCatalogItem[]): ShelfFolderPreviewBook[] =>
@@ -1582,7 +1663,61 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     )
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
+    <div
+      className="h-full flex flex-col overflow-hidden relative"
+      onDragEnter={(e) => {
+        if (uploadModal) return
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault()
+          dragDepthRef.current += 1
+          setDesktopDropActive(true)
+        }
+      }}
+      onDragOver={(e) => {
+        if (uploadModal) return
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault()
+        }
+      }}
+      onDragLeave={(e) => {
+        if (uploadModal) return
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault()
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+          if (dragDepthRef.current === 0) setDesktopDropActive(false)
+        }
+      }}
+      onDrop={(e) => {
+        if (uploadModal) return
+        if (e.dataTransfer?.files?.length) {
+          e.preventDefault()
+          dragDepthRef.current = 0
+          setDesktopDropActive(false)
+          handleLibraryFileDrop(e.dataTransfer.files)
+        }
+      }}
+    >
+      {desktopDropActive && (
+        <div
+          className="hidden md:flex fixed inset-0 z-[60] items-center justify-center pointer-events-none"
+          style={{ backgroundColor: 'rgba(0,0,0,0.22)' }}
+        >
+          <div
+            className="px-8 py-6 rounded-3xl border-2 border-dashed shadow-2xl flex flex-col items-center gap-2"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              borderColor: 'var(--accent)',
+              color: 'var(--text)',
+            }}
+          >
+            <Upload className="w-8 h-8" style={{ color: 'var(--accent)' }} />
+            <div className="font-serif font-bold text-base">松开鼠标即可导入本地典籍</div>
+            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              支持 .md / .txt 文本，可一次拖入多个文件
+            </div>
+          </div>
+        </div>
+      )}
       <input
         ref={fileInputRef}
         type="file"
@@ -2298,10 +2433,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             {/* 全局检索框 */}
             <div
-              className="relative flex-1 min-w-[210px] sm:w-72 flex items-center rounded-xl border px-3 py-2 transition-all focus-within:ring-2"
+              className="relative flex-1 min-w-[240px] sm:w-80 lg:w-96 flex items-center rounded-xl border px-3 py-2 transition-all focus-within:ring-2"
               style={{
                 backgroundColor: 'var(--bg-card)',
                 borderColor: 'var(--border-strong)',
@@ -2328,29 +2463,140 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               )}
             </div>
 
-            <button
-              onClick={onLaunchRoamRadio}
-              className="flex px-3.5 py-2 rounded-xl text-xs font-medium text-white items-center gap-1.5 shadow-sm transition-transform active:scale-95"
-              style={{ background: 'linear-gradient(135deg, var(--accent), var(--gold))' }}
-              title="随机漫游至一部经典的首篇开始收听"
-            >
-              <Radio className="w-3.5 h-3.5" />
-              <span>深夜漫游台</span>
-            </button>
+            {/* 统一书库操作菜单：导入本地图书 / 新建合集 / 新增阅读区 */}
+            <div className="relative" ref={desktopAddMenuRef}>
+              <button
+                onClick={() => setShowDesktopAddMenu((v) => !v)}
+                className="flex px-3.5 py-2 rounded-xl text-xs font-semibold text-white items-center gap-1.5 shadow-sm transition-all active:scale-95 hover:opacity-95"
+                style={{ backgroundColor: 'var(--accent)' }}
+                aria-expanded={showDesktopAddMenu}
+                aria-haspopup="menu"
+                title="导入本地图书、新建合集或新增阅读区"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>新建 / 导入</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 opacity-85 transition-transform duration-150 ${
+                    showDesktopAddMenu ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
 
-            <button
-              onClick={handleImportClick}
-              className="flex px-3 py-2 rounded-xl text-xs font-medium border items-center gap-1.5 transition-colors hover:opacity-85"
-              style={{
-                backgroundColor: 'var(--bg-card)',
-                borderColor: 'var(--border-strong)',
-                color: 'var(--text-secondary)',
-              }}
-              title="导入本地 .md 或 .txt 书籍"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>导入</span>
-            </button>
+              {showDesktopAddMenu && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-64 rounded-2xl border p-1.5 shadow-2xl z-40 animate-float-in"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-strong)',
+                    boxShadow: 'var(--shadow-float)',
+                  }}
+                >
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      setShowDesktopAddMenu(false)
+                      handleImportClick()
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl flex items-start gap-2.5 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                  >
+                    <span
+                      className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold">导入本地图书</div>
+                      <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        支持 .md / .txt，也可直接拖入书馆
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      setShowDesktopAddMenu(false)
+                      setEditorModal({
+                        mode: 'create',
+                        name: '',
+                        zone: activeZone,
+                        bookIds: [],
+                        pickerQuery: '',
+                      })
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl flex items-start gap-2.5 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                  >
+                    <span
+                      className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold">新建图书合集</div>
+                      <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        在当前分区创建专属书单并自由挑书
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      setShowDesktopAddMenu(false)
+                      setZoneEditorModal({
+                        mode: 'create',
+                        name: '',
+                        bookIds: [],
+                        pickerQuery: '',
+                      })
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl flex items-start gap-2.5 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                  >
+                    <span
+                      className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5"
+                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold">新增阅读区</div>
+                      <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                        创建独立顶层分区，跨中英文组织典籍
+                      </div>
+                    </div>
+                  </button>
+
+                  {removedBuiltInBooks.length > 0 && (
+                    <>
+                      <div className="my-1 border-t" style={{ borderColor: 'var(--border)' }} />
+                      <button
+                        role="menuitem"
+                        onClick={() => {
+                          setShowDesktopAddMenu(false)
+                          setShowRecycleBin(true)
+                        }}
+                        className="w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-left text-xs transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        <span className="flex items-center gap-2">
+                          <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                          <span>恢复已移除典籍</span>
+                        </span>
+                        <span
+                          className="text-[10px] font-mono px-1.5 py-0.5 rounded-full"
+                          style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+                        >
+                          {removedBuiltInBooks.length}
+                        </span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </section>
 
@@ -2518,60 +2764,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   )
                 })}
               </div>
-
-              <button
-                onClick={() => setZoneEditorModal({ mode: 'create', name: '' })}
-                className="px-2.5 py-1.5 rounded-xl border border-dashed text-xs font-medium flex items-center gap-1 transition-all hover:opacity-85 active:scale-95"
-                style={{
-                  backgroundColor: 'var(--bg)',
-                  borderColor: 'var(--border-strong)',
-                  color: 'var(--accent)',
-                }}
-                title="手动新增自定义阅读区"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>新增阅读区</span>
-              </button>
             </div>
 
-            {/* 右侧快捷操作：已移除恢复 + 新建合集 + 排序 + 视图切换 */}
+            {/* 右侧浏览控制：排序 + 视图切换 */}
             <div className="flex items-center gap-1.5 sm:gap-2 relative ml-auto">
-              {removedBuiltInBooks.length > 0 && (
-                <button
-                  onClick={() => setShowRecycleBin(true)}
-                  className="text-xs px-2.5 py-1.5 rounded-xl border font-medium flex items-center gap-1 transition-all active:scale-95 hover:opacity-90"
-                  style={{
-                    backgroundColor: 'var(--bg)',
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-secondary)',
-                  }}
-                  title="查看或恢复已移除的内置典籍"
-                >
-                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden sm:inline">已移除</span>
-                  <span className="text-[10px] font-mono">{removedBuiltInBooks.length}</span>
-                </button>
-              )}
-              <button
-                onClick={() =>
-                  setEditorModal({
-                    mode: 'create',
-                    name: '',
-                    zone: activeZone,
-                  })
-                }
-                className="text-xs px-2.5 sm:px-3 py-1.5 rounded-xl border font-medium flex items-center gap-1.5 transition-all active:scale-95 hover:opacity-90"
-                style={{
-                  backgroundColor: 'var(--accent-soft)',
-                  borderColor: 'var(--accent)',
-                  color: 'var(--accent)',
-                }}
-                title="自主新建并命名图书合集"
-              >
-                <FolderPlus className="w-3.5 h-3.5 shrink-0" />
-                <span>新建合集</span>
-              </button>
-
               <button
                 onClick={() => setShowSortMenu((v) => !v)}
                 className="text-xs px-2.5 sm:px-3 py-1.5 rounded-xl border flex items-center gap-1.5 transition-colors active:scale-95"
@@ -2726,112 +2922,72 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
             })}
           </div>
 
-          {/* 第三层：我的自建合集栏（有自建合集时高亮分组，无合集时展示轻量引导） */}
-          <div
-            className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-dashed"
-            style={{ borderColor: 'var(--border)' }}
-          >
-            <span
-              className="text-[11px] font-medium flex items-center gap-1 mr-1 shrink-0"
-              style={{ color: 'var(--text-muted)' }}
+          {/* 第三层：我的自建合集栏（仅在已有自建合集时按需展示，保持界面清爽无冗余） */}
+          {visibleUserCollections.length > 0 && (
+            <div
+              className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-dashed"
+              style={{ borderColor: 'var(--border)' }}
             >
-              <Folder className="w-3.5 h-3.5" style={{ color: 'var(--gold)' }} />
-              <span>自建合集</span>
-            </span>
-
-            {visibleUserCollections.length === 0 ? (
-              <button
-                onClick={() =>
-                  setEditorModal({
-                    mode: 'create',
-                    name: '',
-                    zone: activeZone,
-                  })
-                }
-                className="px-2.5 py-1 rounded-full text-[11px] border border-dashed flex items-center gap-1 transition-colors hover:opacity-85"
-                style={{
-                  borderColor: 'var(--border-strong)',
-                  color: 'var(--text-muted)',
-                  backgroundColor: 'var(--bg)',
-                }}
+              <span
+                className="text-[11px] font-medium flex items-center gap-1 mr-1 shrink-0"
+                style={{ color: 'var(--text-muted)' }}
               >
-                <Plus className="w-3 h-3" />
-                <span>点击新建专属书单（如「黑格尔精读」「双语对照」）</span>
-              </button>
-            ) : (
-              <>
-                {visibleUserCollections.map((col) => {
-                  const key = `${CUSTOM_PREFIX}${col.id}`
-                  const active = selectedCollection === key
-                  const validCount = col.bookIds.filter((id) => bookIdSet.has(id)).length
-                  return (
-                    <button
-                      key={col.id}
-                      onClick={() => handleSelectCollection(key)}
-                      className="px-2.5 sm:px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap border transition-all active:scale-95 flex items-center gap-1.5"
-                      style={
-                        active
-                          ? {
-                              backgroundColor: 'var(--gold)',
-                              color: '#fff',
-                              borderColor: 'var(--gold)',
-                            }
-                          : {
-                              backgroundColor: 'var(--bg)',
-                              color: 'var(--text)',
-                              borderColor: 'var(--border-strong)',
-                            }
-                      }
-                    >
-                      {active ? (
-                        <FolderOpen className="w-3.5 h-3.5 shrink-0" />
-                      ) : (
-                        <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--gold)' }} />
-                      )}
-                      <span>{col.name}</span>
-                      {col.zone === 'all' && (
-                        <span
-                          className="text-[9px] px-1 rounded"
-                          style={
-                            active
-                              ? { backgroundColor: 'rgba(255,255,255,0.22)', color: '#fff' }
-                              : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }
+                <Folder className="w-3.5 h-3.5" style={{ color: 'var(--gold)' }} />
+                <span>自建合集</span>
+              </span>
+
+              {visibleUserCollections.map((col) => {
+                const key = `${CUSTOM_PREFIX}${col.id}`
+                const active = selectedCollection === key
+                const validCount = col.bookIds.filter((id) => bookIdSet.has(id)).length
+                return (
+                  <button
+                    key={col.id}
+                    onClick={() => handleSelectCollection(key)}
+                    className="px-2.5 sm:px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap border transition-all active:scale-95 flex items-center gap-1.5"
+                    style={
+                      active
+                        ? {
+                            backgroundColor: 'var(--gold)',
+                            color: '#fff',
+                            borderColor: 'var(--gold)',
                           }
-                        >
-                          跨区
-                        </span>
-                      )}
+                        : {
+                            backgroundColor: 'var(--bg)',
+                            color: 'var(--text)',
+                            borderColor: 'var(--border-strong)',
+                          }
+                    }
+                  >
+                    {active ? (
+                      <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Folder className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--gold)' }} />
+                    )}
+                    <span>{col.name}</span>
+                    {col.zone === 'all' && (
                       <span
-                        className="text-[10px] font-mono opacity-80"
-                        style={active ? { color: '#fff' } : { color: 'var(--text-muted)' }}
+                        className="text-[9px] px-1 rounded"
+                        style={
+                          active
+                            ? { backgroundColor: 'rgba(255,255,255,0.22)', color: '#fff' }
+                            : { backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }
+                        }
                       >
-                        {validCount}
+                        跨区
                       </span>
-                    </button>
-                  )
-                })}
-                <button
-                  onClick={() =>
-                    setEditorModal({
-                      mode: 'create',
-                      name: '',
-                      zone: activeZone,
-                    })
-                  }
-                  className="px-2 py-1 rounded-full text-[11px] border border-dashed flex items-center gap-0.5 transition-colors hover:opacity-85 active:scale-95"
-                  style={{
-                    borderColor: 'var(--border-strong)',
-                    color: 'var(--text-secondary)',
-                    backgroundColor: 'var(--bg)',
-                  }}
-                  title="新建图书合集"
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>新建</span>
-                </button>
-              </>
-            )}
-          </div>
+                    )}
+                    <span
+                      className="text-[10px] font-mono opacity-80"
+                      style={active ? { color: '#fff' } : { color: 'var(--text-muted)' }}
+                    >
+                      {validCount}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </section>
 
         {/* 桌面端当前激活的自定义阅读区管理条 */}
@@ -3293,18 +3449,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border p-5 pt-3 pb-7 sm:p-6 shadow-2xl space-y-4 animate-sheet-up safe-bottom"
+            className={`w-full ${
+              editorModal.mode === 'create' ? 'sm:max-w-lg max-h-[88vh]' : 'sm:max-w-md'
+            } rounded-t-3xl sm:rounded-2xl border p-5 pt-3 pb-7 sm:p-6 shadow-2xl flex flex-col gap-4 animate-sheet-up safe-bottom overflow-hidden`}
             style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-strong)' }}
           >
-            <div className="flex sm:hidden justify-center">
+            <div className="flex sm:hidden justify-center shrink-0">
               <span className="w-10 h-1 rounded-full opacity-25" style={{ backgroundColor: 'var(--text)' }} />
             </div>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <FolderPlus className="w-5 h-5" style={{ color: 'var(--accent)' }} />
-                <h3 className="font-serif font-bold text-base">
-                  {editorModal.mode === 'create' ? '新建图书合集' : '编辑图书合集'}
-                </h3>
+                <div>
+                  <h3 className="font-serif font-bold text-base">
+                    {editorModal.mode === 'create' ? '新建图书合集' : '编辑图书合集'}
+                  </h3>
+                  {editorModal.mode === 'create' && (
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      命名合集并按需勾选书目，一步完成创建
+                    </p>
+                  )}
+                </div>
               </div>
               <button
                 onClick={() => setEditorModal(null)}
@@ -3315,7 +3480,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </button>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 shrink-0">
               <label className="text-xs font-medium block" style={{ color: 'var(--text-secondary)' }}>
                 合集名称
               </label>
@@ -3326,7 +3491,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 value={editorModal.name}
                 onChange={(e) => setEditorModal({ ...editorModal, name: e.target.value })}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleSubmitEditor(editorModal.mode === 'create')
+                  if (e.key === 'Enter') handleSubmitEditor()
+                  if (e.key === 'Escape') setEditorModal(null)
                 }}
                 placeholder="例如：黑格尔逻辑学精读、康德双语对照…"
                 className="w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none focus:ring-2"
@@ -3360,14 +3526,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               )}
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 shrink-0">
               <label className="text-xs font-medium block" style={{ color: 'var(--text-secondary)' }}>
-                归属阅读区（各区合集相互独立，不跨区同步）
+                所属阅读区
               </label>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-1.5">
                 {[
-                  { id: 'zh', label: '中文书架' },
-                  { id: 'en', label: '英文原典' },
+                  { id: 'zh', label: '中文区' },
+                  { id: 'en', label: '英文区' },
                   ...customZones.map((cz) => ({ id: cz.id, label: cz.name })),
                 ].map((opt) => {
                   const active = editorModal.zone === opt.id || (editorModal.zone === 'all' && opt.id === 'zh')
@@ -3376,7 +3542,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                       key={opt.id}
                       type="button"
                       onClick={() => setEditorModal({ ...editorModal, zone: opt.id })}
-                      className="px-3 py-2 rounded-xl border text-xs font-semibold transition-all active:scale-95"
+                      className="px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-all active:scale-95"
                       style={
                         active
                           ? {
@@ -3387,7 +3553,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                           : {
                               backgroundColor: 'var(--bg)',
                               borderColor: 'var(--border)',
-                              color: 'var(--text)',
+                              color: 'var(--text-secondary)',
                             }
                       }
                     >
@@ -3398,7 +3564,87 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+            {/* 新建模式：单步内嵌可选挑书列表 */}
+            {editorModal.mode === 'create' && (
+              <div className="flex flex-col min-h-0 flex-1 space-y-2">
+                <div className="flex items-center justify-between gap-2 shrink-0">
+                  <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    顺便收入典籍（可选）
+                  </label>
+                  {(editorModal.bookIds?.length || 0) > 0 && (
+                    <span
+                      className="text-[11px] font-medium px-2 py-0.5 rounded-full"
+                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    >
+                      已选 {editorModal.bookIds!.length} 部
+                    </span>
+                  )}
+                </div>
+                <div
+                  className="flex items-center rounded-xl border px-3 py-1.5 shrink-0"
+                  style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+                >
+                  <Search className="w-3.5 h-3.5 mr-2 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                  <input
+                    type="text"
+                    value={editorModal.pickerQuery || ''}
+                    onChange={(e) => setEditorModal({ ...editorModal, pickerQuery: e.target.value })}
+                    placeholder="检索书名或哲学家快速勾选…"
+                    className="w-full bg-transparent outline-none text-xs"
+                    style={{ color: 'var(--text)' }}
+                  />
+                  {editorModal.pickerQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setEditorModal({ ...editorModal, pickerQuery: '' })}
+                    >
+                      <X className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
+                  {editorPickerBooks.map((b) => {
+                    const selected = (editorModal.bookIds || []).includes(b.id)
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => {
+                          const prev = editorModal.bookIds || []
+                          const next = selected ? prev.filter((id) => id !== b.id) : [b.id, ...prev]
+                          setEditorModal({ ...editorModal, bookIds: next })
+                        }}
+                        className="w-full text-left px-2.5 py-2 rounded-xl border flex items-center justify-between gap-2 transition-colors"
+                        style={
+                          selected
+                            ? { backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent)' }
+                            : { backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }
+                        }
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-serif font-medium text-xs truncate">{b.title}</div>
+                          <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
+                            {b.author} · {CATEGORY_SHORT_MAP[b.category] || b.category}
+                          </div>
+                        </div>
+                        <span
+                          className="w-4 h-4 rounded border flex items-center justify-center shrink-0"
+                          style={
+                            selected
+                              ? { backgroundColor: 'var(--accent)', borderColor: 'var(--accent)', color: '#fff' }
+                              : { borderColor: 'var(--border-strong)' }
+                          }
+                        >
+                          {selected && <Check className="w-3 h-3" />}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t shrink-0" style={{ borderColor: 'var(--border)' }}>
               <button
                 onClick={() => setEditorModal(null)}
                 className="px-4 py-2 rounded-xl text-xs font-medium border"
@@ -3406,36 +3652,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               >
                 取消
               </button>
-              {editorModal.mode === 'create' ? (
-                <>
-                  <button
-                    onClick={() => handleSubmitEditor(false)}
-                    className="px-3.5 py-2 rounded-xl text-xs font-semibold border"
-                    style={{
-                      backgroundColor: 'var(--bg-elevated)',
-                      borderColor: 'var(--border-strong)',
-                      color: 'var(--text)',
-                    }}
-                  >
-                    仅创建
-                  </button>
-                  <button
-                    onClick={() => handleSubmitEditor(true)}
-                    className="px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm active:scale-95"
-                    style={{ backgroundColor: 'var(--accent)' }}
-                  >
-                    创建并挑书
-                  </button>
-                </>
-              ) : (
-                <button
-                  onClick={() => handleSubmitEditor(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm active:scale-95"
-                  style={{ backgroundColor: 'var(--accent)' }}
-                >
-                  保存修改
-                </button>
-              )}
+              <button
+                onClick={handleSubmitEditor}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm active:scale-95"
+                style={{ backgroundColor: 'var(--accent)' }}
+              >
+                {editorModal.mode === 'create'
+                  ? (editorModal.bookIds?.length || 0) > 0
+                    ? `创建合集 (${editorModal.bookIds!.length})`
+                    : '创建合集'
+                  : '保存修改'}
+              </button>
             </div>
           </div>
         </div>
@@ -3748,6 +3975,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           initialZone={uploadModal.zone}
           initialCategory={uploadModal.category}
           initialCollectionIds={uploadModal.collectionIds}
+          initialFiles={uploadModal.initialFiles}
+          activeCustomZoneName={activeCustomZone?.name}
           zhCategories={ZH_CATEGORIES}
           enCategories={EN_CATEGORIES}
           userCollections={userCollections}
@@ -3820,18 +4049,27 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl border p-5 pt-3 pb-7 sm:p-6 shadow-2xl space-y-4 animate-sheet-up safe-bottom"
+            className={`w-full ${
+              zoneEditorModal.mode === 'create' ? 'sm:max-w-lg max-h-[88vh]' : 'sm:max-w-md'
+            } rounded-t-3xl sm:rounded-2xl border p-5 pt-3 pb-7 sm:p-6 shadow-2xl flex flex-col gap-4 animate-sheet-up safe-bottom overflow-hidden`}
             style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-strong)' }}
           >
-            <div className="flex sm:hidden justify-center">
+            <div className="flex sm:hidden justify-center shrink-0">
               <span className="w-10 h-1 rounded-full opacity-25" style={{ backgroundColor: 'var(--text)' }} />
             </div>
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
-                <Plus className="w-5 h-5" style={{ color: 'var(--accent)' }} />
-                <h3 className="font-serif font-bold text-base">
-                  {zoneEditorModal.mode === 'create' ? '新增阅读区' : '重命名阅读区'}
-                </h3>
+                <Layers className="w-5 h-5" style={{ color: 'var(--accent)' }} />
+                <div>
+                  <h3 className="font-serif font-bold text-base">
+                    {zoneEditorModal.mode === 'create' ? '新增阅读区' : '重命名阅读区'}
+                  </h3>
+                  {zoneEditorModal.mode === 'create' && (
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      创建独立顶层分区，可跨中英文自由汇集典籍
+                    </p>
+                  )}
+                </div>
               </div>
               <button
                 onClick={() => setZoneEditorModal(null)}
@@ -3842,7 +4080,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </button>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 shrink-0">
               <label className="text-xs font-medium block" style={{ color: 'var(--text-secondary)' }}>
                 阅读区名称
               </label>
@@ -3853,7 +4091,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 value={zoneEditorModal.name}
                 onChange={(e) => setZoneEditorModal({ ...zoneEditorModal, name: e.target.value })}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleSubmitZoneEditor(zoneEditorModal.mode === 'create')
+                  if (e.key === 'Enter') handleSubmitZoneEditor()
+                  if (e.key === 'Escape') setZoneEditorModal(null)
                 }}
                 placeholder="例如：精读专题、论文资料、课程书单…"
                 className="w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none focus:ring-2"
@@ -3887,7 +4126,99 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+            {/* 新建模式：单步内嵌可选挑书列表 */}
+            {zoneEditorModal.mode === 'create' && (
+              <div className="flex flex-col min-h-0 flex-1 space-y-2">
+                <div className="flex items-center justify-between gap-2 shrink-0">
+                  <label className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+                    顺便收入典籍（可选，跨中英文）
+                  </label>
+                  {(zoneEditorModal.bookIds?.length || 0) > 0 && (
+                    <span
+                      className="text-[11px] font-medium px-2 py-0.5 rounded-full"
+                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    >
+                      已选 {zoneEditorModal.bookIds!.length} 部
+                    </span>
+                  )}
+                </div>
+                <div
+                  className="flex items-center rounded-xl border px-3 py-1.5 shrink-0"
+                  style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+                >
+                  <Search className="w-3.5 h-3.5 mr-2 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                  <input
+                    type="text"
+                    value={zoneEditorModal.pickerQuery || ''}
+                    onChange={(e) => setZoneEditorModal({ ...zoneEditorModal, pickerQuery: e.target.value })}
+                    placeholder="检索书名或哲学家快速勾选…"
+                    className="w-full bg-transparent outline-none text-xs"
+                    style={{ color: 'var(--text)' }}
+                  />
+                  {zoneEditorModal.pickerQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setZoneEditorModal({ ...zoneEditorModal, pickerQuery: '' })}
+                    >
+                      <X className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
+                  {zoneCreatePickerBooks.map((b) => {
+                    const selected = (zoneEditorModal.bookIds || []).includes(b.id)
+                    const isEn = getBookLang(b) === 'en'
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => {
+                          const prev = zoneEditorModal.bookIds || []
+                          const next = selected ? prev.filter((id) => id !== b.id) : [b.id, ...prev]
+                          setZoneEditorModal({ ...zoneEditorModal, bookIds: next })
+                        }}
+                        className="w-full text-left px-2.5 py-2 rounded-xl border flex items-center justify-between gap-2 transition-colors"
+                        style={
+                          selected
+                            ? { backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent)' }
+                            : { backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }
+                        }
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="text-[9px] font-mono font-bold px-1 py-0.5 rounded shrink-0"
+                              style={{
+                                backgroundColor: isEn ? 'var(--accent-soft)' : 'var(--bg-elevated)',
+                                color: isEn ? 'var(--accent)' : 'var(--text-secondary)',
+                              }}
+                            >
+                              {isEn ? 'EN' : '中'}
+                            </span>
+                            <span className="font-serif font-medium text-xs truncate">{b.title}</span>
+                          </div>
+                          <div className="text-[10px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {b.author} · {CATEGORY_SHORT_MAP[b.category] || b.category}
+                          </div>
+                        </div>
+                        <span
+                          className="w-4 h-4 rounded border flex items-center justify-center shrink-0"
+                          style={
+                            selected
+                              ? { backgroundColor: 'var(--accent)', borderColor: 'var(--accent)', color: '#fff' }
+                              : { borderColor: 'var(--border-strong)' }
+                          }
+                        >
+                          {selected && <Check className="w-3 h-3" />}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t shrink-0" style={{ borderColor: 'var(--border)' }}>
               <button
                 onClick={() => setZoneEditorModal(null)}
                 className="px-4 py-2 rounded-xl text-xs font-medium border"
@@ -3895,36 +4226,17 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               >
                 取消
               </button>
-              {zoneEditorModal.mode === 'create' ? (
-                <>
-                  <button
-                    onClick={() => handleSubmitZoneEditor(false)}
-                    className="px-3.5 py-2 rounded-xl text-xs font-semibold border"
-                    style={{
-                      backgroundColor: 'var(--bg-elevated)',
-                      borderColor: 'var(--border-strong)',
-                      color: 'var(--text)',
-                    }}
-                  >
-                    仅创建
-                  </button>
-                  <button
-                    onClick={() => handleSubmitZoneEditor(true)}
-                    className="px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm active:scale-95"
-                    style={{ backgroundColor: 'var(--accent)' }}
-                  >
-                    创建并挑书
-                  </button>
-                </>
-              ) : (
-                <button
-                  onClick={() => handleSubmitZoneEditor(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm active:scale-95"
-                  style={{ backgroundColor: 'var(--accent)' }}
-                >
-                  保存名称
-                </button>
-              )}
+              <button
+                onClick={handleSubmitZoneEditor}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm active:scale-95"
+                style={{ backgroundColor: 'var(--accent)' }}
+              >
+                {zoneEditorModal.mode === 'create'
+                  ? (zoneEditorModal.bookIds?.length || 0) > 0
+                    ? `创建阅读区 (${zoneEditorModal.bookIds!.length})`
+                    : '创建阅读区'
+                  : '保存名称'}
+              </button>
             </div>
           </div>
         </div>

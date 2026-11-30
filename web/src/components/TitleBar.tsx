@@ -35,7 +35,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 }) => {
   const isElectron = getPlatform() === 'electron'
   const [uiLang] = useUiLang()
-  const [maximized, setMaximized] = useState(false)
+  const [isFullScreen, setIsFullScreen] = useState(false)
   const [themeMenuOpen, setThemeMenuOpen] = useState(false)
   const themeMenuRef = useRef<HTMLDivElement | null>(null)
 
@@ -63,8 +63,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
   useEffect(() => {
     if (!isElectron || !window.electronAPI) return
-    window.electronAPI.isMaximized().then(setMaximized).catch(() => {})
-    return window.electronAPI.onMaximizedChange(setMaximized)
+    window.electronAPI.isFullScreen?.().then(setIsFullScreen).catch(() => {})
+    return window.electronAPI.onFullScreenChange?.(setIsFullScreen)
   }, [isElectron])
 
   useEffect(() => {
@@ -115,7 +115,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         {/* 品牌徽标 */}
         <div
           className="flex items-center gap-2.5 titlebar-no-drag"
-          title="哲启明思 v1.3 (2026.11.29)"
+          title="哲启明思 v1.3.1 (2026.11.30)"
         >
           <div
             className="w-7 h-7 rounded-lg flex items-center justify-center font-serif font-bold text-sm shadow-sm border border-white/25"
@@ -139,7 +139,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 className="hidden lg:inline text-[10px] font-mono opacity-65"
                 style={{ color: 'var(--text-muted)' }}
               >
-                v1.3
+                v1.3.1
               </span>
             </div>
           </div>
@@ -276,11 +276,18 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 <Minus className="w-3.5 h-3.5" />
               </button>
               <button
-                onClick={() => window.electronAPI?.windowMaximize()}
+                onClick={() => {
+                  if (window.electronAPI?.toggleFullScreen) {
+                    window.electronAPI.toggleFullScreen()
+                  } else {
+                    window.electronAPI?.setFullScreen(!isFullScreen)
+                  }
+                }}
                 className="w-8 h-8 rounded-md flex items-center justify-center hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
-                title={maximized ? '还原窗口' : '最大化'}
+                title={isFullScreen ? '退出全屏 (F11)' : '全屏显示 (F11)'}
+                aria-label={isFullScreen ? '退出全屏' : '全屏显示'}
               >
-                {maximized ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                {isFullScreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
               </button>
               <button
                 onClick={() => window.electronAPI?.windowClose()}

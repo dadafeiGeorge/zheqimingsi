@@ -1,5 +1,5 @@
 export type ThemeId = 'paper' | 'sepia' | 'night' | 'sage'
-export type FontFamilyId = 'serif' | 'sans' | 'kai'
+export type FontFamilyId = 'serif' | 'sans' | 'kai' | 'wenkai'
 export type ReadMode = 'scroll' | 'page'
 export type HighlightColor = 'sky' | 'rose' | 'emerald' | 'indigo' | 'amber'
 export type HighlightStyle = 'highlight' | 'underline'

@@ -384,7 +384,7 @@ function startLocalServer(webDir, libraryDir, cacheDir, onRevealWindow) {
 
       if (pathname === '/api/health') {
         const body = Buffer.from(
-          JSON.stringify({ ok: true, app: '哲启明思', version: '1.2.0', buildDate: '2026.11.27' }),
+          JSON.stringify({ ok: true, app: '哲启明思', version: '1.3.1', buildDate: '2026.11.30' }),
           'utf8'
         )
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length })
@@ -451,6 +451,34 @@ let isQuitting = false
 let revealResetTimer = null
 let initialCatalogData = null
 let radioPowerBlockerId = null
+let wasMaximizedBeforeFs = false
+
+function setWindowFullScreen(flag) {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const next = Boolean(flag)
+  if (next === mainWindow.isFullScreen()) {
+    try {
+      mainWindow.webContents.send('win-fullscreen-changed', next)
+    } catch {}
+    return
+  }
+  if (next) {
+    if (mainWindow.isMaximized()) {
+      wasMaximizedBeforeFs = true
+      mainWindow.unmaximize()
+    } else {
+      wasMaximizedBeforeFs = false
+    }
+    mainWindow.setFullScreen(true)
+    mainWindow.focus()
+  } else {
+    mainWindow.setFullScreen(false)
+    if (wasMaximizedBeforeFs) {
+      wasMaximizedBeforeFs = false
+      mainWindow.maximize()
+    }
+  }
+}
 
 function updateRadioPowerSaveBlocker(active) {
   try {
@@ -579,7 +607,7 @@ function setupSystemTray(iconPath) {
   try {
     const icon = fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty()
     tray = new Tray(icon)
-    tray.setToolTip('哲启明思 v1.2.0 (2026.11.27) · 哲学典藏阅读与微软电台')
+    tray.setToolTip('哲启明思 v1.3.1 (2026.11.30) · 哲学典藏阅读与微软电台')
     const showMainWindow = () => revealMainWindow()
     const menu = Menu.buildFromTemplate([
       { label: '显示哲启明思窗口', click: showMainWindow },
@@ -624,7 +652,7 @@ function createMainWindow() {
     minHeight: 600,
     frame: false,
     show: false,
-    title: '哲启明思 v1.3 (2026.11.29) · 哲学典藏阅读与电台',
+    title: '哲启明思 v1.3.1 (2026.11.30) · 哲学典藏阅读与电台',
     icon: cachedIconPath && fs.existsSync(cachedIconPath) ? cachedIconPath : undefined,
     backgroundColor: readSavedThemeBg(),
     webPreferences: {
@@ -707,8 +735,20 @@ function createMainWindow() {
   })
   mainWindow.on('maximize', () => mainWindow?.webContents.send('win-maximized-changed', true))
   mainWindow.on('unmaximize', () => mainWindow?.webContents.send('win-maximized-changed', false))
-  mainWindow.on('enter-full-screen', () => mainWindow?.webContents.send('win-fullscreen-changed', true))
-  mainWindow.on('leave-full-screen', () => mainWindow?.webContents.send('win-fullscreen-changed', false))
+  mainWindow.on('enter-full-screen', () => {
+    mainWindow?.webContents.send('win-fullscreen-changed', true)
+    forceWindowRepaint(mainWindow)
+  })
+  mainWindow.on('leave-full-screen', () => {
+    mainWindow?.webContents.send('win-fullscreen-changed', false)
+    forceWindowRepaint(mainWindow)
+  })
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type === 'keyDown' && input.key === 'F11' && !input.alt && !input.control && !input.meta) {
+      event.preventDefault()
+      setWindowFullScreen(!mainWindow?.isFullScreen())
+    }
+  })
 
   // 防止外链意外弹出空白 Electron 子窗口
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -807,9 +847,13 @@ async function createApp() {
     })
     ipcMain.on('win-close', () => mainWindow?.close())
     ipcMain.handle('win-is-maximized', () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.isMaximized() : false))
+    ipcMain.handle('win-is-fullscreen', () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.isFullScreen() : false))
     ipcMain.on('win-set-fullscreen', (_ev, flag) => {
+      setWindowFullScreen(Boolean(flag))
+    })
+    ipcMain.on('win-toggle-fullscreen', () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.setFullScreen(Boolean(flag))
+        setWindowFullScreen(!mainWindow.isFullScreen())
       }
     })
     ipcMain.on('set-minimize-to-tray', () => {

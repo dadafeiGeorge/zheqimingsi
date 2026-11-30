@@ -5,8 +5,9 @@ export default {
     extend: {
       fontFamily: {
         serif: ['"LumenSerif"', '"Noto Serif SC"', '"Source Han Serif SC"', '"Songti SC"', '"STSong"', '"SimSun"', 'Georgia', 'serif'],
-        sans: ['"PingFang SC"', '"Microsoft YaHei UI"', '"Noto Sans CJK SC"', '"Noto Sans SC"', '"Hiragino Sans GB"', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: ['"Microsoft YaHei"', '"Microsoft YaHei UI"', '"PingFang SC"', '"Noto Sans CJK SC"', '"Noto Sans SC"', '"Hiragino Sans GB"', 'system-ui', '-apple-system', 'sans-serif'],
         kai: ['"LumenKai"', '"Kaiti SC"', '"STKaiti"', '"KaiTi"', '"FangSong"', 'serif'],
+        wenkai: ['"LumenWenkai"', '"LXGW WenKai"', '"LXGW WenKai Screen"', '"LumenKai"', '"Kaiti SC"', 'serif'],
         mono: ['"JetBrains Mono"', '"Cascadia Code"', 'Consolas', 'monospace'],
       },
       animation: {

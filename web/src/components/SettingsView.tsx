@@ -64,8 +64,8 @@ import {
 import { radioEngine } from '../services/radioEngine'
 import { tx, useUiLang } from '../services/i18n'
 
-const APP_VERSION_SEMVER = '1.3'
-const APP_BUILD_DATE = '2026.11.29'
+const APP_VERSION_SEMVER = '1.3.1'
+const APP_BUILD_DATE = '2026.11.30'
 const IS_647_EDITION = import.meta.env.VITE_EDITION === '647'
 const GITHUB_REPO_URL = 'https://github.com/dadafeiGeorge/zheqimingsi'
 const GITHUB_ISSUES_URL = 'https://github.com/dadafeiGeorge/zheqimingsi/issues'
@@ -83,10 +83,28 @@ interface ChangelogEntry {
 
 const CHANGELOG_LIST: ChangelogEntry[] = [
   {
-    version: 'v1.3',
-    date: '2026.11.29',
+    version: 'v1.3.1',
+    date: '2026.11.30',
     tagZh: '当前版本',
     tagEn: 'Current',
+    highlightsZh: [
+      '阅读器 AI 助手升级为左右并排可拖拽分栏：拖动中缝时正文实时重排零遮挡，支持一键加宽与精准回缩至原宽幅',
+      'AI 独立页支持 Ctrl+B 快捷键收起/展开左侧对话栏，重排居中阅读列；全 AI 页输入框加宽并支持多行自动向上平滑增高',
+      '内置离线「霞鹜文楷」字库，排版字体升级为 宋体 / 微软雅黑 / 楷书 / 文楷 四选，全屏与窗口模式自动切换「舒展宽栏 / 经典书页」',
+      '桌面端实现真正覆盖 Windows 任务栏的系统全屏（支持 F11）；书馆移除冗余入口并合并「新建 / 导入」统一菜单，支持文件直接拖入导入',
+      '修复阅读页 AI 分栏开启时翻译菜单被遮挡的问题，新增顶部极细阅读进度线与自适应呼吸边距',
+    ],
+    highlightsEn: [
+      'Upgraded Reader AI Assistant to a true side-by-side resizable split pane with live text reflow and exact pre-zoom width restoration',
+      'Added Ctrl+B shortcut to toggle the AI page sidebar, centered desktop chat layout, and auto-growing multi-line composer across all AI views',
+      'Bundled offline LXGW WenKai font (4-font picker: Songti / Microsoft YaHei / Kai / WenKai) and auto wide/classic column switching between fullscreen and windowed modes',
+      'Implemented true Windows fullscreen covering the taskbar (with F11), streamlined desktop Library actions into one unified "+ New / Import" menu with drag-and-drop import',
+      'Fixed Translate popover clipping over the AI split pane and refined responsive reader margins with a subtle progress hairline',
+    ],
+  },
+  {
+    version: 'v1.3',
+    date: '2026.11.29',
     highlightsZh: [
       '书架顶栏精简合并「+」快捷菜单（新增阅读区 / 导入本地图书），自定义阅读区视觉统一且合集严格按区隔离',
       '底部导航栏新增「设置」页：支持中英文操作界面即时切换、离线缓存、备份、开源许可、作者主页与启动诊断',
