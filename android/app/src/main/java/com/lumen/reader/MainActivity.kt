@@ -2,9 +2,12 @@ package com.lumen.reader
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.UiModeManager
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.MediaPlayer
@@ -13,9 +16,17 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.speech.tts.TextToSpeech
 import android.util.Base64
+import java.security.KeyStore
 import java.util.Locale
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import android.view.ActionMode
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -66,7 +77,30 @@ class MainActivity : AppCompatActivity() {
     private var splashDismissed = false
     @Volatile
     private var isNativeSplashReady = false
+    @Volatile
+    private var suppressNativeSelection = false
     private var activityCreatedAtMs = 0L
+    private var initialThemeColor = 0
+    private var initialThemeIsDark = false
+    private var lastAppliedBarColor: Int? = null
+    private var lastAppliedBarDark: Boolean? = null
+    private var lastAppliedAppNightMode: Int = Int.MIN_VALUE
+
+    private inner class ReaderWebView(context: Context) : WebView(context) {
+        override fun startActionMode(callback: ActionMode.Callback?): ActionMode? {
+            if (suppressNativeSelection) return null
+            return super.startActionMode(callback)
+        }
+
+        override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? {
+            if (suppressNativeSelection) return null
+            return super.startActionMode(callback, type)
+        }
+    }
+
+    private fun isNightConfig(config: Configuration): Boolean {
+        return (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    }
     private lateinit var ttsAuditionEngine: MicrosoftTtsEngine
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var auditionPlayer: MediaPlayer? = null
@@ -163,21 +197,28 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         activityCreatedAtMs = System.currentTimeMillis()
 
-        // 保持系统状态栏与导航栏清晰贴合，读取上次保存的主题底色以彻底消除冷启动白屏闪烁
+        // 保持系统状态栏与导航栏清晰贴合，读取上次保存的主题底色与系统深浅色以彻底消除冷启动闪烁
         WindowCompat.setDecorFitsSystemWindows(window, true)
         val themePrefs = getSharedPreferences("lumen_ui_prefs", MODE_PRIVATE)
+        val savedFollowSystem = themePrefs.getBoolean("followSystem", false)
+        val savedOled = themePrefs.getBoolean("oledPureBlack", false)
+        val systemIsDark = isNightConfig(resources.configuration)
+        val savedIsDark = if (savedFollowSystem) systemIsDark else themePrefs.getBoolean("isDark", false)
         val savedBgHex = themePrefs.getString("bgColorHex", "#F7F3EB") ?: "#F7F3EB"
-        val savedIsDark = themePrefs.getBoolean("isDark", false)
-        val initColor = runCatching { Color.parseColor(savedBgHex) }.getOrDefault(Color.parseColor("#F7F3EB"))
-        val splashBgColor = Color.parseColor("#F7F3EB")
-        runCatching {
-            window.decorView.setBackgroundColor(splashBgColor)
-            window.statusBarColor = splashBgColor
-            window.navigationBarColor = splashBgColor
-            val ctrl = WindowInsetsControllerCompat(window, window.decorView)
-            ctrl.isAppearanceLightStatusBars = true
-            ctrl.isAppearanceLightNavigationBars = true
+        val effectiveBgHex = when {
+            savedIsDark && savedOled -> "#000000"
+            savedIsDark -> "#121418"
+            savedFollowSystem -> themePrefs.getString("lightBgHex", savedBgHex) ?: "#F7F3EB"
+            else -> savedBgHex
         }
+        val initColor = runCatching { Color.parseColor(effectiveBgHex) }.getOrDefault(
+            if (savedIsDark) Color.parseColor("#121418") else Color.parseColor("#F7F3EB")
+        )
+        initialThemeColor = initColor
+        initialThemeIsDark = savedIsDark
+        lastAppliedAppNightMode = themePrefs.getInt("appNightMode", Int.MIN_VALUE)
+        val splashBgColor = if (savedIsDark) Color.parseColor("#121418") else Color.parseColor("#F7F3EB")
+        applyWindowChromeIfChanged(splashBgColor, savedIsDark, updateWebView = false)
 
         ttsAuditionEngine = MicrosoftTtsEngine(this)
         requestNotificationPermissionIfNeeded()
@@ -186,7 +227,7 @@ class MainActivity : AppCompatActivity() {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
-        webView = WebView(this).apply {
+        webView = ReaderWebView(this).apply {
             setBackgroundColor(initColor)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -220,7 +261,10 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    dismissSplashOverlay(initColor, savedIsDark)
+                    // 主通路优先等待前端首帧渲染完成后的 notifyRendererReady()；此处作为 400ms 兜底
+                    window.decorView.postDelayed({
+                        dismissSplashOverlay(initialThemeColor, initialThemeIsDark)
+                    }, 400L)
                 }
             }
 
@@ -263,19 +307,11 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Android 12+ 直接复用系统原生 SplashScreen，绝不再叠放第二层 Logo，确保全程只有一个静止 Logo 与一致过渡
+        // Android 12+ 直接复用系统原生 SplashScreen，退场仅做纯 GPU 硬件层透明度淡出，绝不在退场中途改状态栏引发窗口抖动
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             splashScreen.setOnExitAnimationListener { splashScreenView ->
-                runCatching {
-                    window.decorView.setBackgroundColor(initColor)
-                    window.statusBarColor = initColor
-                    window.navigationBarColor = initColor
-                    val ctrl = WindowInsetsControllerCompat(window, window.decorView)
-                    ctrl.isAppearanceLightStatusBars = !savedIsDark
-                    ctrl.isAppearanceLightNavigationBars = !savedIsDark
-                }
                 splashScreenView.animate()
-                    .setStartDelay(40L)
+                    .withLayer()
                     .alpha(0f)
                     .setDuration(180L)
                     .withEndAction {
@@ -367,50 +403,83 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
     }
 
+    private fun applyWindowChromeIfChanged(color: Int, isDark: Boolean, updateWebView: Boolean = true) {
+        if (lastAppliedBarColor == color && lastAppliedBarDark == isDark) return
+        lastAppliedBarColor = color
+        lastAppliedBarDark = isDark
+        runCatching {
+            window.decorView.setBackgroundColor(color)
+            if (updateWebView && ::webView.isInitialized) {
+                webView.setBackgroundColor(color)
+            }
+            window.statusBarColor = color
+            window.navigationBarColor = color
+            val ctrl = WindowInsetsControllerCompat(window, window.decorView)
+            ctrl.isAppearanceLightStatusBars = !isDark
+            ctrl.isAppearanceLightNavigationBars = !isDark
+        }
+    }
+
     private fun dismissSplashOverlay(targetBgColor: Int, targetIsDark: Boolean) {
         if (splashDismissed) return
         splashDismissed = true
         val elapsed = System.currentTimeMillis() - activityCreatedAtMs
-        val minHoldMs = 320L
-        val delayMs = (minHoldMs - elapsed).coerceAtLeast(60L)
+        val minHoldMs = 260L
+        val delayMs = (minHoldMs - elapsed).coerceAtLeast(0L)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            window.decorView.postDelayed({
-                runCatching {
-                    window.decorView.setBackgroundColor(targetBgColor)
-                    window.statusBarColor = targetBgColor
-                    window.navigationBarColor = targetBgColor
-                    val ctrl = WindowInsetsControllerCompat(window, window.decorView)
-                    ctrl.isAppearanceLightStatusBars = !targetIsDark
-                    ctrl.isAppearanceLightNavigationBars = !targetIsDark
-                }
+        val releaseSplash: () -> Unit = {
+            applyWindowChromeIfChanged(targetBgColor, targetIsDark)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 isNativeSplashReady = true
                 runCatching {
                     findViewById<View>(android.R.id.content)?.invalidate()
                 }
-            }, delayMs)
-            return
+            } else {
+                val overlay = splashOverlay
+                if (overlay != null) {
+                    overlay.animate()
+                        .withLayer()
+                        .alpha(0f)
+                        .setDuration(180L)
+                        .withEndAction {
+                            (overlay.parent as? ViewGroup)?.removeView(overlay)
+                            splashOverlay = null
+                        }
+                        .start()
+                }
+            }
         }
 
-        val overlay = splashOverlay ?: return
-        overlay.postDelayed({
-            runCatching {
-                window.decorView.setBackgroundColor(targetBgColor)
-                window.statusBarColor = targetBgColor
-                window.navigationBarColor = targetBgColor
-                val ctrl = WindowInsetsControllerCompat(window, window.decorView)
-                ctrl.isAppearanceLightStatusBars = !targetIsDark
-                ctrl.isAppearanceLightNavigationBars = !targetIsDark
-            }
-            overlay.animate()
-                .alpha(0f)
-                .setDuration(180L)
-                .withEndAction {
-                    (overlay.parent as? ViewGroup)?.removeView(overlay)
-                    splashOverlay = null
+        val waitForGpuCommitAndRelease: () -> Unit = {
+            var released = false
+            val onceRelease = {
+                if (!released) {
+                    released = true
+                    releaseSplash()
                 }
-                .start()
-        }, delayMs)
+            }
+            // 等待 Chromium GPU 线程真正把首屏书架像素提交到 Surface 后再撤下开屏，彻底杜绝 0.x 秒闪烁抖动
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && ::webView.isInitialized) {
+                runCatching {
+                    webView.postVisualStateCallback(1L, object : WebView.VisualStateCallback() {
+                        override fun onComplete(requestId: Long) {
+                            onceRelease()
+                        }
+                    })
+                    window.decorView.postDelayed({ onceRelease() }, 220L)
+                }.onFailure {
+                    onceRelease()
+                }
+            } else {
+                onceRelease()
+            }
+        }
+
+        if (delayMs > 0L) {
+            window.decorView.postDelayed({ waitForGpuCommitAndRelease() }, delayMs)
+        } else {
+            waitForGpuCommitAndRelease()
+        }
     }
 
     private fun requestNotificationPermissionIfNeeded() {
@@ -437,14 +506,26 @@ class MainActivity : AppCompatActivity() {
         return super.onKeyDown(keyCode, event)
     }
 
+    override fun onPause() {
+        if (::webView.isInitialized) {
+            runCatching {
+                webView.evaluateJavascript("window.dispatchEvent(new Event('philo-app-background'));", null)
+            }
+        }
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
-        // 息屏或切后台恢复时主动拉通原生电台状态（防止后台自动切章后 UI 滞后）
+        // 息屏或切后台恢复时转发前台事件并主动拉通原生电台状态（防止后台自动切章后 UI 滞后）
         if (::webView.isInitialized) {
-            webView.evaluateJavascript(
-                "window.__syncAndroidRadioState && window.__syncAndroidRadioState();",
-                null
-            )
+            runCatching {
+                webView.evaluateJavascript("window.dispatchEvent(new Event('philo-app-foreground'));", null)
+                webView.evaluateJavascript(
+                    "window.__syncAndroidRadioState && window.__syncAndroidRadioState();",
+                    null
+                )
+            }
         }
     }
 
@@ -479,10 +560,87 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val isDark = isNightConfig(newConfig)
+        runOnUiThread {
+            runCatching {
+                if (::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "window.__onAndroidSystemThemeChange && window.__onAndroidSystemThemeChange($isDark);",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
     inner class AndroidJsBridge {
 
         @JavascriptInterface
-        fun getAppVersion(): String = "1.3 (2026.11.29)"
+        fun getAppVersion(): String = "v1.4 beta版 (2026.12.03)"
+
+        @JavascriptInterface
+        fun notifyRendererReady() {
+            runOnUiThread {
+                dismissSplashOverlay(initialThemeColor, initialThemeIsDark)
+            }
+        }
+
+        @JavascriptInterface
+        fun isSystemDarkMode(): Boolean = isNightConfig(resources.configuration)
+
+        @JavascriptInterface
+        fun setSuppressNativeSelection(suppress: Boolean) {
+            suppressNativeSelection = suppress
+        }
+
+        @JavascriptInterface
+        fun setThemePrefs(isDark: Boolean, bgColorHex: String, followSystem: Boolean, oledPureBlack: Boolean) {
+            val targetNightMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                when {
+                    followSystem -> UiModeManager.MODE_NIGHT_AUTO
+                    isDark -> UiModeManager.MODE_NIGHT_YES
+                    else -> UiModeManager.MODE_NIGHT_NO
+                }
+            } else {
+                Int.MIN_VALUE
+            }
+            val nightModeChanged =
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && targetNightMode != lastAppliedAppNightMode
+
+            runCatching {
+                val ed = getSharedPreferences("lumen_ui_prefs", MODE_PRIVATE)
+                    .edit()
+                    .putString("bgColorHex", bgColorHex)
+                    .putBoolean("isDark", isDark)
+                    .putBoolean("followSystem", followSystem)
+                    .putBoolean("oledPureBlack", oledPureBlack)
+                if (!isDark) {
+                    ed.putString("lightBgHex", bgColorHex)
+                }
+                if (nightModeChanged) {
+                    ed.putInt("appNightMode", targetNightMode)
+                }
+                ed.apply()
+            }
+            runOnUiThread {
+                runCatching {
+                    val color = Color.parseColor(bgColorHex)
+                    initialThemeColor = color
+                    initialThemeIsDark = isDark
+                    applyWindowChromeIfChanged(color, isDark)
+                }
+                // 仅在夜间模式策略真实变化时才调用 UiModeManager，彻底避免冷启动 0.3s 触发冗余 Configuration 抖动闪烁
+                if (nightModeChanged && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    lastAppliedAppNightMode = targetNightMode
+                    runCatching {
+                        val uiModeManager = getSystemService(UiModeManager::class.java)
+                        uiModeManager?.setApplicationNightMode(targetNightMode)
+                    }
+                }
+            }
+        }
 
         @JavascriptInterface
         fun openExternalUrl(url: String): Boolean {
@@ -949,24 +1107,28 @@ class MainActivity : AppCompatActivity() {
                     val timeoutMs = payload.optLong("timeoutMs", 30000L).coerceIn(3000L, 120000L)
 
                     val reqBuilder = Request.Builder().url(targetUrl)
-                    var contentType = "application/json; charset=utf-8"
+                    var explicitContentType: String? = null
                     if (headersObj != null) {
                         val keys = headersObj.keys()
                         while (keys.hasNext()) {
                             val k = keys.next()
                             val v = headersObj.optString(k, "")
                             if (k.equals("content-type", ignoreCase = true) && v.isNotBlank()) {
-                                contentType = v
+                                explicitContentType = v
                             }
                             reqBuilder.header(k, v)
                         }
                     }
 
-                    if (method != "GET" && method != "HEAD") {
-                        val reqBody = (bodyStr ?: "").toRequestBody(contentType.toMediaTypeOrNull())
-                        reqBuilder.method(method, reqBody)
-                    } else {
+                    if (method == "GET" || method == "HEAD") {
                         reqBuilder.method(method, null)
+                    } else if (bodyStr == null && (method == "DELETE" || method == "MKCOL" || method == "PROPFIND")) {
+                        // RFC 4918: 无请求体的 MKCOL / PROPFIND / DELETE 不可附加 application/json Content-Type，防止坚果云/Nextcloud 返回 415
+                        reqBuilder.method(method, null)
+                    } else {
+                        val ct = explicitContentType ?: "application/json; charset=utf-8"
+                        val reqBody = (bodyStr ?: "").toRequestBody(ct.toMediaTypeOrNull())
+                        reqBuilder.method(method, reqBody)
                     }
 
                     val client = proxyHttpClient.newBuilder()
@@ -1090,6 +1252,87 @@ class MainActivity : AppCompatActivity() {
         fun httpStreamAbort(reqId: String) {
             val call = activeStreamCalls.remove(reqId)
             runCatching { call?.cancel() }
+        }
+
+        private fun getOrCreateKeyStoreKey(): SecretKey {
+            val alias = "lumen_sync_secret_aes_v1"
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val existing = ks.getKey(alias, null) as? SecretKey
+            if (existing != null) return existing
+            val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            val spec = KeyGenParameterSpec.Builder(
+                alias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            keyGen.init(spec)
+            return keyGen.generateKey()
+        }
+
+        @JavascriptInterface
+        fun saveSecret(key: String, value: String): Boolean {
+            val cleanKey = key.trim()
+            if (cleanKey.isEmpty()) return false
+            val prefs = getSharedPreferences("lumen_secure_prefs", MODE_PRIVATE)
+            if (value.isEmpty()) {
+                prefs.edit().remove(cleanKey).apply()
+                return true
+            }
+            return try {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKeyStoreKey())
+                val iv = cipher.iv
+                val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+                val payload = "ks1:" + Base64.encodeToString(iv, Base64.NO_WRAP) + ":" +
+                    Base64.encodeToString(encrypted, Base64.NO_WRAP)
+                prefs.edit().putString(cleanKey, payload).apply()
+                true
+            } catch (_: Exception) {
+                runCatching {
+                    val fallback = "b64:" + Base64.encodeToString(value.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                    prefs.edit().putString(cleanKey, fallback).apply()
+                    true
+                }.getOrDefault(false)
+            }
+        }
+
+        @JavascriptInterface
+        fun loadSecret(key: String): String {
+            val cleanKey = key.trim()
+            if (cleanKey.isEmpty()) return ""
+            val prefs = getSharedPreferences("lumen_secure_prefs", MODE_PRIVATE)
+            val stored = prefs.getString(cleanKey, null) ?: return ""
+            return try {
+                when {
+                    stored.startsWith("ks1:") -> {
+                        val parts = stored.split(":")
+                        if (parts.size != 3) return ""
+                        val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+                        val encrypted = Base64.decode(parts[2], Base64.NO_WRAP)
+                        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKeyStoreKey(), GCMParameterSpec(128, iv))
+                        String(cipher.doFinal(encrypted), Charsets.UTF_8)
+                    }
+                    stored.startsWith("b64:") -> {
+                        String(Base64.decode(stored.removePrefix("b64:"), Base64.NO_WRAP), Charsets.UTF_8)
+                    }
+                    else -> ""
+                }
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
+        @JavascriptInterface
+        fun deleteSecret(key: String): Boolean {
+            val cleanKey = key.trim()
+            if (cleanKey.isEmpty()) return false
+            val prefs = getSharedPreferences("lumen_secure_prefs", MODE_PRIVATE)
+            prefs.edit().remove(cleanKey).apply()
+            return true
         }
     }
 }

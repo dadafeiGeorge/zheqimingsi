@@ -16,7 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import type { BookCatalogItem, BookLang, UserCollection } from '../types'
+import type { BookCatalogItem, BookLang, CustomReadingZone, UserCollection } from '../types'
 import { triggerHaptic } from '../services/platform'
 import { BookCover } from './BookCover'
 
@@ -255,17 +255,18 @@ export const BookContextMenu: React.FC<BookContextMenuProps> = ({
 
 /* ==================== 2. 自由上传并归类图书弹窗（支持多选/拖拽） ==================== */
 interface UploadBookModalProps {
-  initialZone: BookLang
+  initialZone: string
   initialCategory: string
   initialCollectionIds: string[]
   initialFiles?: StagedUploadFile[]
-  activeCustomZoneName?: string
+  customZones?: CustomReadingZone[]
   zhCategories: PublicCategoryDef[]
   enCategories: PublicCategoryDef[]
   userCollections: UserCollection[]
   onClose: () => void
   onSubmit: (payload: {
     files: StagedUploadFile[]
+    targetZoneId: string
     zone: BookLang
     category: string
     collectionIds: string[]
@@ -279,18 +280,26 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
   initialCategory,
   initialCollectionIds,
   initialFiles,
-  activeCustomZoneName,
+  customZones = [],
   zhCategories,
   enCategories,
   userCollections,
   onClose,
   onSubmit,
 }) => {
-  const [zone, setZone] = useState<BookLang>(initialZone)
-  const catList = zone === 'en' ? enCategories : zhCategories
+  const [targetZoneId, setTargetZoneId] = useState<string>(initialZone)
+  const targetCustomZone = useMemo(
+    () =>
+      targetZoneId !== 'zh' && targetZoneId !== 'en'
+        ? customZones.find((z) => z.id === targetZoneId) || null
+        : null,
+    [targetZoneId, customZones]
+  )
+  const langZone: BookLang = targetZoneId === 'en' ? 'en' : 'zh'
+  const catList = langZone === 'en' ? enCategories : zhCategories
   const [category, setCategory] = useState<string>(() => {
     const initialList = initialZone === 'en' ? enCategories : zhCategories
-    return initialList.some((c) => c.id === initialCategory) ? initialCategory : initialList[0]?.id || '我的导入书架'
+    return initialList.some((c) => c.id === initialCategory) ? initialCategory : '我的导入书架'
   })
   const [collectionIds, setCollectionIds] = useState<string[]>(initialCollectionIds)
   const [files, setFiles] = useState<StagedUploadFile[]>(() => initialFiles || [])
@@ -313,17 +322,31 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
+  const visibleModalCollections = useMemo(
+    () =>
+      userCollections.filter(
+        (c) => c.zone === targetZoneId || (c.zone === 'all' && targetZoneId === 'zh')
+      ),
+    [userCollections, targetZoneId]
+  )
   const currentCatLabel = catList.find((c) => c.id === category)?.shortLabel || category
-  const selectedColNames = userCollections
+  const selectedColNames = visibleModalCollections
     .filter((c) => collectionIds.includes(c.id))
     .map((c) => c.name)
 
-  const handleZoneChange = (next: BookLang) => {
-    setZone(next)
-    const nextList = next === 'en' ? enCategories : zhCategories
-    if (!nextList.some((c) => c.id === category)) {
-      setCategory(nextList[0]?.id || '我的导入书架')
+  const handleZoneChange = (nextId: string) => {
+    setTargetZoneId(nextId)
+    if (nextId === 'zh' || nextId === 'en') {
+      const nextList = nextId === 'en' ? enCategories : zhCategories
+      if (!nextList.some((c) => c.id === category)) {
+        setCategory('我的导入书架')
+      }
     }
+    const nextCols = userCollections.filter(
+      (c) => c.zone === nextId || (c.zone === 'all' && nextId === 'zh')
+    )
+    const allowedIds = new Set(nextCols.map((c) => c.id))
+    setCollectionIds((prev) => prev.filter((id) => allowedIds.has(id)))
   }
 
   const readFileList = async (list: FileList | File[]) => {
@@ -351,11 +374,13 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
     if (files.length === 0 || submitting) return
     setSubmitting(true)
     try {
+      const allowedIds = new Set(visibleModalCollections.map((c) => c.id))
       await onSubmit({
         files,
-        zone,
-        category,
-        collectionIds,
+        targetZoneId,
+        zone: langZone,
+        category: targetCustomZone ? '我的导入书架' : category,
+        collectionIds: collectionIds.filter((id) => allowedIds.has(id)),
         customTitle: files.length === 1 ? customTitle.trim() : undefined,
         customAuthor: customAuthor.trim() || undefined,
       })
@@ -505,9 +530,9 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
               <span className="truncate" style={{ color: 'var(--text-secondary)' }}>
                 导入位置：
                 <strong style={{ color: 'var(--text)' }}>
-                  {activeCustomZoneName
-                    ? `${activeCustomZoneName} · ${zone === 'en' ? '英文区' : '中文区'}`
-                    : `${zone === 'en' ? '英文区' : '中文区'} · ${currentCatLabel}`}
+                  {targetCustomZone
+                    ? `${targetCustomZone.name}（仅此阅读区）`
+                    : `${targetZoneId === 'en' ? '英文原典' : '中文书架'} · ${currentCatLabel}`}
                 </strong>
                 {selectedColNames.length > 0 && (
                   <span style={{ color: 'var(--gold)' }}> ＋ {selectedColNames.join('、')}</span>
@@ -526,19 +551,18 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
 
           {showClassifyOptions && (
             <div className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
-              {/* 语言分区 */}
-              <div className="flex items-center gap-2">
-                <span className="text-[11px] font-medium shrink-0" style={{ color: 'var(--text-muted)' }}>
-                  语言区
+              {/* 所属大区（中文书架 / 英文原典 / 任意自定义阅读区，严格分区隔离） */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-medium block" style={{ color: 'var(--text-muted)' }}>
+                  所属阅读区
                 </span>
-                <div className="flex items-center gap-1.5">
-                  {(
-                    [
-                      { id: 'zh' as const, label: '中文区' },
-                      { id: 'en' as const, label: '英文区' },
-                    ] as const
-                  ).map((opt) => {
-                    const active = zone === opt.id
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { id: 'zh', label: '中文书架' },
+                    { id: 'en', label: '英文原典' },
+                    ...customZones.map((cz) => ({ id: cz.id, label: cz.name })),
+                  ].map((opt) => {
+                    const active = targetZoneId === opt.id
                     return (
                       <button
                         key={opt.id}
@@ -558,41 +582,47 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
                 </div>
               </div>
 
-              {/* 公共分类 */}
-              <div className="space-y-1.5">
-                <span className="text-[11px] font-medium block" style={{ color: 'var(--text-muted)' }}>
-                  学派分类
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {catList.map((c) => {
-                    const active = category === c.id
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => setCategory(c.id)}
-                        className="px-2.5 py-1 rounded-lg text-xs border transition-all active:scale-95"
-                        style={
-                          active
-                            ? { backgroundColor: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)', fontWeight: 600 }
-                            : { backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', borderColor: 'var(--border)' }
-                        }
-                      >
-                        {c.shortLabel}
-                      </button>
-                    )
-                  })}
+              {/* 公共分类（仅导入中文书架 / 英文原典时显示；自定义阅读区独立存放） */}
+              {targetCustomZone ? (
+                <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  此书将仅存放在「{targetCustomZone.name}」阅读区，不会重复出现在中文书架或英文原典。
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-medium block" style={{ color: 'var(--text-muted)' }}>
+                    学派分类
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {catList.map((c) => {
+                      const active = category === c.id
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setCategory(c.id)}
+                          className="px-2.5 py-1 rounded-lg text-xs border transition-all active:scale-95"
+                          style={
+                            active
+                              ? { backgroundColor: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)', fontWeight: 600 }
+                              : { backgroundColor: 'var(--bg-card)', color: 'var(--text-secondary)', borderColor: 'var(--border)' }
+                          }
+                        >
+                          {c.shortLabel}
+                        </button>
+                      )
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* 自建合集 */}
-              {userCollections.length > 0 && (
+              {/* 自建合集（仅展示当前目标大区内的自建合集） */}
+              {visibleModalCollections.length > 0 && (
                 <div className="space-y-1.5">
                   <span className="text-[11px] font-medium block" style={{ color: 'var(--text-muted)' }}>
                     同时加入自建合集（可选）
                   </span>
                   <div className="flex flex-wrap gap-1.5">
-                    {userCollections.map((col) => {
+                    {visibleModalCollections.map((col) => {
                       const checked = collectionIds.includes(col.id)
                       return (
                         <button
@@ -645,23 +675,43 @@ export const UploadBookModal: React.FC<UploadBookModalProps> = ({
 interface ReclassifyBookModalProps {
   book: BookCatalogItem
   hasOverride: boolean
+  customZones?: CustomReadingZone[]
+  initialExclusiveZoneId?: string
   zhCategories: PublicCategoryDef[]
   enCategories: PublicCategoryDef[]
   onClose: () => void
-  onSave: (patch: { lang: BookLang; category: string; title: string; author: string }) => Promise<void>
+  onSave: (patch: {
+    targetZoneId: string
+    lang: BookLang
+    category: string
+    title: string
+    author: string
+  }) => Promise<void>
   onResetDefault?: () => void
 }
 
 export const ReclassifyBookModal: React.FC<ReclassifyBookModalProps> = ({
   book,
   hasOverride,
+  customZones = [],
+  initialExclusiveZoneId,
   zhCategories,
   enCategories,
   onClose,
   onSave,
   onResetDefault,
 }) => {
-  const [lang, setLang] = useState<BookLang>(book.lang === 'en' ? 'en' : 'zh')
+  const [targetZoneId, setTargetZoneId] = useState<string>(
+    initialExclusiveZoneId || (book.lang === 'en' ? 'en' : 'zh')
+  )
+  const targetCustomZone = useMemo(
+    () =>
+      targetZoneId !== 'zh' && targetZoneId !== 'en'
+        ? customZones.find((z) => z.id === targetZoneId) || null
+        : null,
+    [targetZoneId, customZones]
+  )
+  const lang: BookLang = targetZoneId === 'en' ? 'en' : 'zh'
   const [category, setCategory] = useState<string>(book.category)
   const [title, setTitle] = useState<string>(book.title)
   const [author, setAuthor] = useState<string>(book.author)
@@ -669,11 +719,13 @@ export const ReclassifyBookModal: React.FC<ReclassifyBookModalProps> = ({
 
   const catList = lang === 'en' ? enCategories : zhCategories
 
-  const handleZoneSwitch = (next: BookLang) => {
-    setLang(next)
-    const list = next === 'en' ? enCategories : zhCategories
-    if (!list.some((c) => c.id === category)) {
-      setCategory(list[0]?.id || '我的导入书架')
+  const handleZoneSwitch = (nextId: string) => {
+    setTargetZoneId(nextId)
+    if (nextId === 'zh' || nextId === 'en') {
+      const list = nextId === 'en' ? enCategories : zhCategories
+      if (!list.some((c) => c.id === category)) {
+        setCategory(book.isCustom ? '我的导入书架' : list[0]?.id || '我的导入书架')
+      }
     }
   }
 
@@ -682,8 +734,9 @@ export const ReclassifyBookModal: React.FC<ReclassifyBookModalProps> = ({
     setSaving(true)
     try {
       await onSave({
+        targetZoneId,
         lang,
-        category,
+        category: targetCustomZone ? '我的导入书架' : category,
         title: title.trim() || book.title,
         author: author.trim() || book.author,
       })
@@ -712,7 +765,7 @@ export const ReclassifyBookModal: React.FC<ReclassifyBookModalProps> = ({
             <div className="min-w-0">
               <h3 className="font-serif font-bold text-base">自由归类与图书信息</h3>
               <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                可将本书自由归入中文区或英文区任意公共合集
+                可将本书自由归入中文书架、英文原典或自定义阅读区
               </p>
             </div>
           </div>
@@ -752,20 +805,19 @@ export const ReclassifyBookModal: React.FC<ReclassifyBookModalProps> = ({
           <label className="text-xs font-medium block" style={{ color: 'var(--text-secondary)' }}>
             所属分区
           </label>
-          <div className="grid grid-cols-2 gap-2">
-            {(
-              [
-                { id: 'zh' as const, label: '中文区' },
-                { id: 'en' as const, label: '英文区' },
-              ] as const
-            ).map((opt) => (
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { id: 'zh', label: '中文书架' },
+              { id: 'en', label: '英文原典' },
+              ...customZones.map((cz) => ({ id: cz.id, label: cz.name })),
+            ].map((opt) => (
               <button
                 key={opt.id}
                 type="button"
                 onClick={() => handleZoneSwitch(opt.id)}
-                className="py-2 rounded-xl border text-xs font-semibold transition-all"
+                className="px-3 py-2 rounded-xl border text-xs font-semibold transition-all"
                 style={
-                  lang === opt.id
+                  targetZoneId === opt.id
                     ? { backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
                     : { backgroundColor: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }
                 }
@@ -776,31 +828,40 @@ export const ReclassifyBookModal: React.FC<ReclassifyBookModalProps> = ({
           </div>
         </div>
 
-        <div className="space-y-1.5">
-          <label className="text-xs font-medium block" style={{ color: 'var(--text-secondary)' }}>
-            目标公共分类
-          </label>
-          <div className="flex flex-wrap gap-1.5">
-            {catList.map((c) => {
-              const active = category === c.id
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setCategory(c.id)}
-                  className="px-2.5 py-1.5 rounded-xl text-xs border transition-all active:scale-95"
-                  style={
-                    active
-                      ? { backgroundColor: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)', fontWeight: 600 }
-                      : { backgroundColor: 'var(--bg)', color: 'var(--text-secondary)', borderColor: 'var(--border)' }
-                  }
-                >
-                  {c.shortLabel}
-                </button>
-              )
-            })}
+        {targetCustomZone ? (
+          <p
+            className="text-[11px] leading-relaxed rounded-xl border px-3 py-2.5"
+            style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+          >
+            本书将仅存放在「{targetCustomZone.name}」阅读区，不会同时出现在中文书架或英文原典。
+          </p>
+        ) : (
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium block" style={{ color: 'var(--text-secondary)' }}>
+              目标公共分类
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {catList.map((c) => {
+                const active = category === c.id
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setCategory(c.id)}
+                    className="px-2.5 py-1.5 rounded-xl text-xs border transition-all active:scale-95"
+                    style={
+                      active
+                        ? { backgroundColor: 'var(--accent)', color: '#fff', borderColor: 'var(--accent)', fontWeight: 600 }
+                        : { backgroundColor: 'var(--bg)', color: 'var(--text-secondary)', borderColor: 'var(--border)' }
+                    }
+                  >
+                    {c.shortLabel}
+                  </button>
+                )
+              })}
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="flex items-center justify-between gap-2 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
           {!book.isCustom && hasOverride && onResetDefault ? (
@@ -877,14 +938,14 @@ export const PublicCategoryManagerModal: React.FC<PublicCategoryManagerModalProp
         )
       })
       .sort((a, b) => {
-        const aIn = a.category === categoryId && (a.lang === 'en' ? 'en' : 'zh') === zone ? 0 : 1
-        const bIn = b.category === categoryId && (b.lang === 'en' ? 'en' : 'zh') === zone ? 0 : 1
+        const aIn = !a.exclusiveZoneId && a.category === categoryId && (a.lang === 'en' ? 'en' : 'zh') === zone ? 0 : 1
+        const bIn = !b.exclusiveZoneId && b.category === categoryId && (b.lang === 'en' ? 'en' : 'zh') === zone ? 0 : 1
         return aIn - bIn
       })
   }, [books, query, filterZone, categoryId, zone])
 
   const currentCount = books.filter(
-    (b) => b.category === categoryId && (b.lang === 'en' ? 'en' : 'zh') === zone
+    (b) => !b.exclusiveZoneId && b.category === categoryId && (b.lang === 'en' ? 'en' : 'zh') === zone
   ).length
 
   return (
@@ -982,7 +1043,7 @@ export const PublicCategoryManagerModal: React.FC<PublicCategoryManagerModalProp
         <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-1">
           {list.map((b) => {
             const bLang: BookLang = b.lang === 'en' ? 'en' : 'zh'
-            const inHere = b.category === categoryId && bLang === zone
+            const inHere = !b.exclusiveZoneId && b.category === categoryId && bLang === zone
             return (
               <div
                 key={b.id}

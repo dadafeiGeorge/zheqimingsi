@@ -4,9 +4,13 @@ import {
   ArrowLeft,
   ArrowUpRight,
   BookOpen,
+  BookmarkCheck,
   Bug,
   Check,
   ChevronRight,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
   Code2,
   Download,
   ExternalLink,
@@ -18,11 +22,16 @@ import {
   HeartHandshake,
   HelpCircle,
   Languages,
+  LayoutList,
+  Library,
+  Lock,
   MessageSquare,
   Palette,
+  Radio,
   RefreshCw,
   RotateCcw,
   Scale,
+  Settings,
   Sliders,
   Sparkles,
   Star,
@@ -34,6 +43,7 @@ import type {
   BookmarkItem,
   CustomReadingZone,
   HighlightItem,
+  MobileNavTabId,
   RadioSettings,
   ReaderSettings,
   ReadingProgress,
@@ -54,8 +64,10 @@ import {
   triggerHaptic,
 } from '../services/platform'
 import {
+  DEFAULT_MOBILE_BOTTOM_TABS,
   exportFullBackupJson,
   importFullBackupJson,
+  normalizeMobileBottomTabs,
 } from '../services/storage'
 import {
   getDeletedBuiltInBooks,
@@ -63,9 +75,8 @@ import {
 } from '../services/libraryApi'
 import { radioEngine } from '../services/radioEngine'
 import { tx, useUiLang } from '../services/i18n'
+import { APP_BUILD_DATE, APP_VERSION_FULL, APP_VERSION_LABEL, APP_VERSION_SEMVER } from '../version'
 
-const APP_VERSION_SEMVER = '1.3.1'
-const APP_BUILD_DATE = '2026.11.30'
 const IS_647_EDITION = import.meta.env.VITE_EDITION === '647'
 const GITHUB_REPO_URL = 'https://github.com/dadafeiGeorge/zheqimingsi'
 const GITHUB_ISSUES_URL = 'https://github.com/dadafeiGeorge/zheqimingsi/issues'
@@ -83,10 +94,28 @@ interface ChangelogEntry {
 
 const CHANGELOG_LIST: ChangelogEntry[] = [
   {
+    version: 'v1.4 beta版',
+    date: '2026.12.03',
+    tagZh: 'Beta 测试版',
+    tagEn: 'Beta',
+    highlightsZh: [
+      '新增跨设备续读与私有 WebDAV 同步（Beta）：支持坚果云、Alist、Nextcloud、群晖/飞牛 NAS 等目录，自动兼容强/弱 ETag 与平滑降级写入，提供「测试连接」一键探测',
+      '双端系统级安全记住应用密码：桌面端采用 Windows DPAPI（safeStorage）加密，手机端采用 Android KeyStore AES-GCM 硬件密钥存储，重启自动同步无需重复输入',
+      '书架顶部新增「从其他设备继续」续读卡片：分设备保留进度不互覆盖；自导书默认按需点击「下载并继续」拉取并做 SHA-256 校验与纯文本安全重建（可选开关自动全量下载）',
+      '保留双端并发修改同一批注/书签的向量时钟冲突版本选择界面，删除同步不复活；隐私白名单严格排除 AI / 翻译 / 语音 API 密钥',
+      '全面升级段落级精准阅读定位与精准段落书签：支持滚动/分页双模式记忆、重排保位、切页与息屏/退后台防丢补存，及自导书内容指纹自动去重',
+    ],
+    highlightsEn: [
+      'Added Cross-Device Reading & Private WebDAV Sync (Beta): supports Nutstore, Alist, Nextcloud & NAS with strong/weak ETag compatibility, graceful fallback, and one-click Test Connection',
+      'Added native encrypted password persistence: Windows DPAPI (safeStorage) on desktop and Android KeyStore AES-GCM on mobile so sync resumes automatically after restart',
+      'Added "Continue from another device" shelf card with per-device progress preservation and on-demand custom book download (SHA-256 verified & rebuilt safely from raw text, plus optional auto-download)',
+      'Preserved vector-clock conflict resolution UI for concurrent annotation edits and tombstone deletion propagation, while strictly excluding AI/translation/TTS API keys from cloud sync',
+      'Upgraded to paragraph-level reading anchors & paragraph bookmarks with scroll/page reflow stability, background/exit auto-flush, and content-hash deduplication for local imports',
+    ],
+  },
+  {
     version: 'v1.3.1',
     date: '2026.11.30',
-    tagZh: '当前版本',
-    tagEn: 'Current',
     highlightsZh: [
       '阅读器 AI 助手升级为左右并排可拖拽分栏：拖动中缝时正文实时重排零遮挡，支持一键加宽与精准回缩至原宽幅',
       'AI 独立页支持 Ctrl+B 快捷键收起/展开左侧对话栏，重排居中阅读列；全 AI 页输入框加宽并支持多行自动向上平滑增高',
@@ -207,12 +236,16 @@ const HANDBOOK_SECTIONS = [
     titleZh: '四、数据备份与多端同步',
     titleEn: '4. Backup & Cross-Device Sync',
     itemsZh: [
-      '导出全量备份（JSON）会完整保存阅读进度、划线批注、书签、收藏、自建合集与阅读区。',
-      '安卓端导出文件默认保存至系统文件管理器的「Download/哲启明思/」目录。',
+      '在设置页「跨设备续读」配置私有 WebDAV 目录（支持坚果云、Alist、Nextcloud、群晖/飞牛 NAS）即可在电脑与手机间自动同步阅读进度、自导书、批注（含 AI 笔记）、书签、收藏、合集与学习统计。',
+      '坚果云用户请在网页端「账户信息 → 安全选项」生成专用「第三方应用密码」，勿直接使用登录密码；目标文件夹若尚未创建，点击「保存并启用」会自动创建。',
+      '系统级安全记住密码：Windows 使用系统 DPAPI 加密，Android 使用 KeyStore 硬件加密，重启免重输；且云端同步与云端备份严格排除 AI / 翻译 / 语音密钥。',
+      '「数据备份与书库」及「笔记足迹」均同时支持 WebDAV 云端一键备份/恢复与本地离线 JSON/Markdown 文件导出（安卓本地导出默认存至「Download/哲启明思/」）。',
     ],
     itemsEn: [
-      'Full JSON backup preserves progress, highlights, bookmarks, favorites, collections, zones, and settings.',
-      'On Android, exported files are saved directly to Download/哲启明思/.',
+      'Configure a private WebDAV folder in Settings (Nutstore, Alist, Nextcloud, NAS) to auto-sync paragraph reading positions, imported books, highlights (incl. AI notes), bookmarks, favorites, collections, and study stats.',
+      'For Nutstore, generate an app-specific password under Account Security; missing target folders are auto-created on Save & Enable.',
+      'Passwords are encrypted natively (Windows DPAPI / Android KeyStore); AI, translation, and TTS API keys are never uploaded to WebDAV.',
+      'Both Settings and Notes Hub support one-click WebDAV cloud backup/restore alongside local JSON/Markdown export (Android local exports save to Download/哲启明思/).',
     ],
   },
 ]
@@ -244,6 +277,12 @@ function formatBytes(bytes: number): string {
 }
 
 interface SettingsViewProps {
+  /** 预留给未来跨设备同步设置的扩展插槽，当前离线版默认不渲染 */
+  syncSettings?: React.ReactNode
+  cloudBackupEnabled?: boolean
+  onCloudBackupUpload?: (json: string) => Promise<{ fileName: string; sizeBytes: number }>
+  onCloudBackupRestore?: () => Promise<string>
+  onCloudNotesUpload?: (md: string) => Promise<{ fileName: string }>
   settings: ReaderSettings
   onUpdateSettings: (partial: Partial<ReaderSettings>) => void
   onResetSettings: () => void
@@ -265,6 +304,11 @@ interface SettingsViewProps {
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
+  syncSettings,
+  cloudBackupEnabled = false,
+  onCloudBackupUpload,
+  onCloudBackupRestore,
+  onCloudNotesUpload,
   settings,
   onUpdateSettings,
   onResetSettings,
@@ -293,6 +337,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [updateState, setUpdateState] = useState<'latest' | 'checking' | 'newer' | 'offline'>('latest')
   const [latestTag, setLatestTag] = useState<string>('')
   const [exportingDiag, setExportingDiag] = useState(false)
+  const [cloudAction, setCloudAction] = useState<'idle' | 'backup' | 'restore' | 'notes'>('idle')
   const backupInputRef = useRef<HTMLInputElement | null>(null)
 
   const removedBuiltInCount = useMemo(() => getDeletedBuiltInBooks().length, [books])
@@ -320,13 +365,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (updateState === 'offline')
       return tx(
         uiLang,
-        `当前已是本地正式版 v${APP_VERSION_SEMVER}（暂未连接到更新源）。`,
-        `Running local release v${APP_VERSION_SEMVER} (offline).`
+        `当前已是本地 ${APP_VERSION_LABEL}（暂未连接到更新源）。`,
+        `Running local ${APP_VERSION_LABEL} (offline).`
       )
     return tx(
       uiLang,
-      `当前已是最新版本（GitHub 正式版 v${APP_VERSION_SEMVER}）。`,
-      `You are on the latest version (GitHub Release v${APP_VERSION_SEMVER}).`
+      `当前已是最新版本（${APP_VERSION_LABEL}）。`,
+      `You are on the latest version (${APP_VERSION_LABEL}).`
     )
   }, [updateState, latestTag, uiLang])
 
@@ -418,9 +463,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       const nativeVer = (() => {
         try {
-          return window.AndroidBridge?.getAppVersion?.() || `${APP_VERSION_SEMVER} (${APP_BUILD_DATE})`
+          return window.AndroidBridge?.getAppVersion?.() || APP_VERSION_FULL
         } catch {
-          return `${APP_VERSION_SEMVER} (${APP_BUILD_DATE})`
+          return APP_VERSION_FULL
         }
       })()
 
@@ -514,12 +559,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   }
 
-  const handleExportNotesMd = async () => {
-    triggerHaptic()
-    if (highlights.length === 0) {
-      notifyToast(tx(uiLang, '暂无可导出的划线批注', 'No highlights to export'))
-      return
-    }
+  const buildNotesMarkdown = () => {
     const lines: string[] = [
       '# 哲启明思阅读笔记与金句摘录',
       '',
@@ -532,8 +572,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (h.note) lines.push(`- **批注**：${h.note}`)
       lines.push('')
     }
+    return lines.join('\n')
+  }
+
+  const handleExportNotesMd = async () => {
+    triggerHaptic()
+    if (highlights.length === 0) {
+      notifyToast(tx(uiLang, '暂无可导出的划线批注', 'No highlights to export'))
+      return
+    }
     const fileName = `哲启明思哲学笔记_${new Date().toISOString().slice(0, 10)}.md`
-    const res = await exportTextFile(lines.join('\n'), fileName, 'text/markdown;charset=utf-8')
+    const res = await exportTextFile(buildNotesMarkdown(), fileName, 'text/markdown;charset=utf-8')
     if (res.ok) {
       notifyToast(
         res.path
@@ -545,10 +594,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   }
 
+  const handleCloudBackupUpload = async () => {
+    if (!onCloudBackupUpload) return
+    triggerHaptic()
+    setCloudAction('backup')
+    try {
+      const json = exportFullBackupJson({ includeSecrets: false })
+      const res = await onCloudBackupUpload(json)
+      notifyToast(
+        tx(
+          uiLang,
+          `已上传全量档案至 WebDAV（${res.fileName}，${formatBytes(res.sizeBytes)}，不含敏感密钥）`,
+          `Cloud backup uploaded (${res.fileName}, ${formatBytes(res.sizeBytes)})`
+        )
+      )
+    } catch (err: any) {
+      notifyToast(err?.message || tx(uiLang, '上传云端备份失败', 'Cloud backup upload failed'))
+    } finally {
+      setCloudAction('idle')
+    }
+  }
+
+  const handleCloudBackupRestore = async () => {
+    if (!onCloudBackupRestore) return
+    triggerHaptic()
+    setCloudAction('restore')
+    try {
+      const raw = await onCloudBackupRestore()
+      const res = importFullBackupJson(raw)
+      onDataImported()
+      notifyToast(
+        tx(
+          uiLang,
+          `已从 WebDAV 合并恢复：${res.highlights} 条批注、${res.bookmarks} 个书签、${res.booksProgress} 册进度`,
+          `Restored from WebDAV: ${res.highlights} notes, ${res.bookmarks} bookmarks, ${res.booksProgress} books`
+        )
+      )
+    } catch (err: any) {
+      notifyToast(err?.message || tx(uiLang, '从 WebDAV 恢复失败', 'Cloud restore failed'))
+    } finally {
+      setCloudAction('idle')
+    }
+  }
+
+  const handleCloudNotesUpload = async () => {
+    if (!onCloudNotesUpload) return
+    triggerHaptic()
+    if (highlights.length === 0) {
+      notifyToast(tx(uiLang, '暂无可上传的划线批注', 'No highlights to upload'))
+      return
+    }
+    setCloudAction('notes')
+    try {
+      const res = await onCloudNotesUpload(buildNotesMarkdown())
+      notifyToast(
+        tx(uiLang, `已同步 Markdown 笔记至 WebDAV（${res.fileName}）`, `Notes uploaded to WebDAV (${res.fileName})`)
+      )
+    } catch (err: any) {
+      notifyToast(err?.message || tx(uiLang, '上传笔记至 WebDAV 失败', 'Cloud notes upload failed'))
+    } finally {
+      setCloudAction('idle')
+    }
+  }
+
   const renderSubPage = (title: string, children: React.ReactNode) => (
     <div className="h-full flex flex-col overflow-hidden animate-backdrop-in">
       <header
-        className="shrink-0 px-4 md:px-8 py-2.5 border-b"
+        className="shrink-0 px-4 md:px-8 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-2.5 border-b"
         style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
       >
         <div className="max-w-3xl mx-auto flex items-center gap-2.5">
@@ -666,9 +778,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const currentThemeObj = APP_THEMES.find((t) => t.id === settings.theme) || APP_THEMES[0]
   const transEngineObj = TRANSLATION_ENGINE_LABELS[translationSettings.activeEngine]
+  const enabledBottomTabs = useMemo(
+    () => normalizeMobileBottomTabs(settings.mobileBottomTabs),
+    [settings.mobileBottomTabs]
+  )
+  const isDefaultBottomTabs =
+    enabledBottomTabs.length === DEFAULT_MOBILE_BOTTOM_TABS.length &&
+    enabledBottomTabs.every((id, i) => id === DEFAULT_MOBILE_BOTTOM_TABS[i])
+
+  const mobileBottomTabMeta: Array<{
+    id: MobileNavTabId
+    label: string
+    desc: string
+    icon: React.ReactNode
+    locked?: boolean
+  }> = [
+    {
+      id: 'library',
+      label: tx(uiLang, '书馆', 'Library'),
+      desc: tx(uiLang, '典藏书架、阅读分区与本地导入', 'Bookshelf, zones & local import'),
+      icon: <Library className="w-4 h-4" />,
+      locked: true,
+    },
+    {
+      id: 'reader',
+      label: tx(uiLang, '阅读', 'Reader'),
+      desc: tx(uiLang, '一键续读最近打开的哲学典籍', 'Quick resume your latest book'),
+      icon: <BookOpen className="w-4 h-4" />,
+    },
+    {
+      id: 'radio',
+      label: tx(uiLang, '电台', 'Radio'),
+      desc: tx(uiLang, '微软神经网络高自然度听书电台', 'Neural TTS philosophy radio'),
+      icon: <Radio className="w-4 h-4" />,
+    },
+    {
+      id: 'ai',
+      label: 'AI',
+      desc: tx(uiLang, 'AI 哲思伴读与语段深度解析', 'AI companion & passage analysis'),
+      icon: <Sparkles className="w-4 h-4" />,
+    },
+    {
+      id: 'notes',
+      label: tx(uiLang, '笔记', 'Notes'),
+      desc: tx(uiLang, '划线批注、书签与学习时长统计', 'Highlights, bookmarks & study stats'),
+      icon: <BookmarkCheck className="w-4 h-4" />,
+    },
+    {
+      id: 'settings',
+      label: tx(uiLang, '设置', 'Settings'),
+      desc: tx(uiLang, '外观主题、数据备份与系统偏好', 'Themes, backup & preferences'),
+      icon: <Settings className="w-4 h-4" />,
+      locked: true,
+    },
+  ]
+
+  const toggleMobileBottomTab = (tabId: MobileNavTabId) => {
+    if (tabId === 'library' || tabId === 'settings') return
+    triggerHaptic()
+    const has = enabledBottomTabs.includes(tabId)
+    const next = normalizeMobileBottomTabs(
+      has ? enabledBottomTabs.filter((id) => id !== tabId) : [...enabledBottomTabs, tabId]
+    )
+    onUpdateSettings({ mobileBottomTabs: next })
+  }
 
   return (
-    <div className="h-full overflow-y-auto overscroll-contain px-4 md:px-8 pt-3 md:pt-5 pb-28 md:pb-36">
+    <div className="h-full overflow-y-auto overscroll-contain px-4 md:px-8 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] md:pt-5 pb-28 md:pb-36">
       <div className="max-w-3xl mx-auto space-y-5">
         <header>
           <p className="hidden sm:block text-[11px] font-mono tracking-[0.2em] uppercase" style={{ color: 'var(--accent)' }}>
@@ -704,7 +880,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       key={t.id}
                       onClick={() => {
                         triggerHaptic()
-                        onUpdateSettings({ theme: t.id })
+                        if (t.id === 'night') {
+                          onUpdateSettings({ theme: 'night', followSystemTheme: false })
+                        } else {
+                          onUpdateSettings({
+                            theme: t.id,
+                            preferredLightTheme: t.id,
+                          })
+                        }
                       }}
                       className="relative flex flex-col items-center gap-1 py-2 px-1 rounded-xl border text-[11px] font-medium transition-transform active:scale-95"
                       style={{
@@ -728,6 +911,99 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   )
                 })}
               </div>
+
+              {/* 跟随系统深浅色主题（移动端同步开屏动画，记住用户手动选择的浅色主题） */}
+              <div className="pt-3 border-t flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold">
+                    {tx(uiLang, '跟随系统深浅色主题', 'Follow System Appearance')}
+                  </div>
+                  <div className="text-[11px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    {isDesktop
+                      ? tx(
+                          uiLang,
+                          `随系统深浅色自动切换，浅色默认：${themeShortLabel(
+                            settings.preferredLightTheme || 'paper',
+                            APP_THEMES.find((x) => x.id === (settings.preferredLightTheme || 'paper'))?.shortName || '宣纸'
+                          )}`,
+                          `Auto-syncs with OS appearance · Light default: ${themeShortLabel(
+                            settings.preferredLightTheme || 'paper',
+                            'Paper'
+                          )}`
+                        )
+                      : tx(
+                          uiLang,
+                          `随手机系统自动切换并同步开屏，浅色默认：${themeShortLabel(
+                            settings.preferredLightTheme || 'paper',
+                            APP_THEMES.find((x) => x.id === (settings.preferredLightTheme || 'paper'))?.shortName || '宣纸'
+                          )}`,
+                          `Syncs with system dark mode & splash · Light default: ${themeShortLabel(
+                            settings.preferredLightTheme || 'paper',
+                            'Paper'
+                          )}`
+                        )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(settings.followSystemTheme)}
+                  onClick={() => {
+                    triggerHaptic()
+                    onUpdateSettings({ followSystemTheme: !settings.followSystemTheme })
+                  }}
+                  className="w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center"
+                  style={{ backgroundColor: settings.followSystemTheme ? 'var(--accent)' : 'var(--border-strong)' }}
+                >
+                  <span
+                    className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                      settings.followSystemTheme ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* OLED 纯黑（移动端 AMOLED 专项优化，仅深色模式下生效） */}
+              {!isDesktop && (
+                <div className="pt-3 border-t flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold flex items-center gap-1.5">
+                      <span>{tx(uiLang, 'OLED 纯黑', 'OLED Pure Black')}</span>
+                      {settings.oledPureBlack && settings.theme === 'night' && (
+                        <span
+                          className="text-[9.5px] font-medium px-1.5 py-0.5 rounded-full"
+                          style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                        >
+                          {tx(uiLang, '已生效', 'Active')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      {tx(uiLang, '仅在深色模式下生效，背景切换为纯黑更省电护眼', 'Applies in Dark Mode only for true #000000 background')}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(settings.oledPureBlack)}
+                    onClick={() => {
+                      triggerHaptic()
+                      onUpdateSettings({ oledPureBlack: !settings.oledPureBlack })
+                    }}
+                    className="w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center"
+                    style={{
+                      backgroundColor: settings.oledPureBlack ? 'var(--accent)' : 'var(--border-strong)',
+                      opacity: settings.theme === 'night' || settings.followSystemTheme ? 1 : 0.7,
+                    }}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                        settings.oledPureBlack ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="pt-3 border-t flex items-center justify-between gap-3" style={{ borderColor: 'var(--border)' }}>
@@ -875,6 +1151,138 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </div>
         </section>
+
+        {/* 1.5 自定义功能栏（仅移动端/APK显示，自定义底部导航栏展示哪些功能入口） */}
+        {!isDesktop && (
+          <section className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                {tx(uiLang, '自定义功能栏', 'Customize Bottom Bar')}
+              </span>
+              {!isDefaultBottomTabs && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic()
+                    onUpdateSettings({ mobileBottomTabs: [...DEFAULT_MOBILE_BOTTOM_TABS] })
+                    notifyToast(tx(uiLang, '已恢复默认功能栏', 'Bottom bar reset to default'))
+                  }}
+                  className="text-[11px] font-medium px-2 py-0.5 rounded-lg active:scale-95"
+                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
+                  {tx(uiLang, '恢复默认', 'Reset')}
+                </button>
+              )}
+            </div>
+            <div
+              className="rounded-2xl border p-4 space-y-3.5"
+              style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
+            >
+              <div>
+                <div className="text-xs font-semibold flex items-center gap-1.5">
+                  <LayoutList className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                  <span>{tx(uiLang, '自定义底部功能栏', 'Custom Bottom Navigation')}</span>
+                </div>
+                <div className="text-[11px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  {tx(
+                    uiLang,
+                    '自由勾选需要在底部功能栏显示的功能入口；书馆与设置为核心常驻入口。',
+                    'Choose which tabs appear in the bottom bar. Library and Settings stay pinned.'
+                  )}
+                </div>
+              </div>
+
+              {/* 实时预览条 */}
+              <div
+                className="rounded-xl border px-1.5 py-2 grid gap-0.5 select-none"
+                style={{
+                  backgroundColor: 'var(--bg)',
+                  borderColor: 'var(--border-strong)',
+                  gridTemplateColumns: `repeat(${enabledBottomTabs.length}, minmax(0, 1fr))`,
+                }}
+              >
+                {enabledBottomTabs.map((tabId) => {
+                  const item = mobileBottomTabMeta.find((m) => m.id === tabId)
+                  if (!item) return null
+                  const isPreviewActive = tabId === 'settings'
+                  return (
+                    <div
+                      key={tabId}
+                      className="flex flex-col items-center justify-center gap-0.5 text-[10px]"
+                      style={{ color: isPreviewActive ? 'var(--accent)' : 'var(--text-secondary)' }}
+                    >
+                      <span
+                        className="px-2 py-0.5 rounded-full flex items-center justify-center"
+                        style={isPreviewActive ? { backgroundColor: 'var(--accent-soft)' } : undefined}
+                      >
+                        {item.icon}
+                      </span>
+                      <span className={isPreviewActive ? 'font-semibold' : ''}>{item.label}</span>
+                    </div>
+                  )
+                })}
+              </div>
+
+              {/* 逐项开关 */}
+              <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                {mobileBottomTabMeta.map((item) => {
+                  const enabled = enabledBottomTabs.includes(item.id)
+                  return (
+                    <div
+                      key={item.id}
+                      className="py-2.5 first:pt-0.5 last:pb-0 flex items-center justify-between gap-3"
+                      style={{ borderColor: 'var(--border)' }}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                          style={{
+                            backgroundColor: enabled ? 'var(--accent-soft)' : 'var(--bg)',
+                            color: enabled ? 'var(--accent)' : 'var(--text-muted)',
+                          }}
+                        >
+                          {item.icon}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold flex items-center gap-1.5">
+                            <span>{item.label}</span>
+                            {item.locked && (
+                              <span
+                                className="inline-flex items-center gap-0.5 text-[9.5px] font-medium px-1.5 py-0.5 rounded-full"
+                                style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+                              >
+                                <Lock className="w-2.5 h-2.5" />
+                                {tx(uiLang, '常驻', 'Pinned')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            {item.desc}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={enabled}
+                        disabled={item.locked}
+                        onClick={() => toggleMobileBottomTab(item.id)}
+                        className="w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center disabled:opacity-55"
+                        style={{ backgroundColor: enabled ? 'var(--accent)' : 'var(--border-strong)' }}
+                      >
+                        <span
+                          className={`w-5 h-5 rounded-full bg-white shadow transition-transform ${
+                            enabled ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* 2. 界面语言（中文 / English，切换立即生效） */}
         <section className="space-y-2">
@@ -1036,43 +1444,97 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </section>
 
+        {syncSettings}
+
         {/* 5. 数据备份与书库 */}
         <section className="space-y-2">
           <div className="text-xs font-medium px-1" style={{ color: 'var(--text-muted)' }}>
             {tx(uiLang, '数据备份与书库', 'Backup & Library')}
           </div>
           <div
-            className="rounded-2xl border p-3.5 space-y-2.5"
+            className="rounded-2xl border p-3.5 space-y-3"
             style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
           >
-            <div className="grid grid-cols-3 gap-2">
-              <button
-                onClick={handleExportJsonBackup}
-                className="py-2.5 px-2 rounded-xl border text-xs font-medium flex flex-col items-center gap-1 active:scale-95"
-                style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)', color: 'var(--accent)' }}
-              >
-                <HardDriveDownload className="w-4 h-4" />
-                <span>{tx(uiLang, '导出备份', 'Backup')}</span>
-              </button>
-              <button
-                onClick={() => {
-                  triggerHaptic()
-                  backupInputRef.current?.click()
-                }}
-                className="py-2.5 px-2 rounded-xl border text-xs font-medium flex flex-col items-center gap-1 active:scale-95"
-                style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)' }}
-              >
-                <HardDriveUpload className="w-4 h-4" />
-                <span>{tx(uiLang, '导入恢复', 'Restore')}</span>
-              </button>
-              <button
-                onClick={handleExportNotesMd}
-                className="py-2.5 px-2 rounded-xl border text-xs font-medium flex flex-col items-center gap-1 active:scale-95"
-                style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)' }}
-              >
-                <Download className="w-4 h-4" />
-                <span>{tx(uiLang, '导出笔记', 'Export MD')}</span>
-              </button>
+            {/* WebDAV 云端全量备份与笔记归档（涵盖合集、收藏、电台进度、阅读统计等全部设置） */}
+            {onCloudBackupUpload && onCloudBackupRestore && onCloudNotesUpload && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <span className="inline-flex items-center gap-1 font-medium">
+                    <Cloud className="w-3.5 h-3.5" style={{ color: cloudBackupEnabled ? 'var(--accent)' : 'var(--text-muted)' }} />
+                    {tx(uiLang, 'WebDAV 云端全量档案（含合集·收藏·统计，不含密钥）', 'WebDAV Cloud Backup (collections, stats, no keys)')}
+                  </span>
+                  {!cloudBackupEnabled && (
+                    <span className="text-[10px] opacity-80">{tx(uiLang, '请先启用上方同步', 'Enable sync above')}</span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    disabled={!cloudBackupEnabled || cloudAction !== 'idle'}
+                    onClick={() => void handleCloudBackupUpload()}
+                    className="py-2.5 px-2 rounded-xl border text-xs font-medium flex flex-col items-center gap-1 active:scale-95 disabled:opacity-45"
+                    style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)', color: 'var(--accent)' }}
+                  >
+                    <CloudUpload className="w-4 h-4" />
+                    <span>{cloudAction === 'backup' ? tx(uiLang, '上传中…', 'Uploading…') : tx(uiLang, '备份到云端', 'Cloud Backup')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!cloudBackupEnabled || cloudAction !== 'idle'}
+                    onClick={() => void handleCloudBackupRestore()}
+                    className="py-2.5 px-2 rounded-xl border text-xs font-medium flex flex-col items-center gap-1 active:scale-95 disabled:opacity-45"
+                    style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)' }}
+                  >
+                    <CloudDownload className="w-4 h-4" />
+                    <span>{cloudAction === 'restore' ? tx(uiLang, '恢复中…', 'Restoring…') : tx(uiLang, '从云端恢复', 'Cloud Restore')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!cloudBackupEnabled || cloudAction !== 'idle'}
+                    onClick={() => void handleCloudNotesUpload()}
+                    className="py-2.5 px-2 rounded-xl border text-xs font-medium flex flex-col items-center gap-1 active:scale-95 disabled:opacity-45"
+                    style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)' }}
+                  >
+                    <CloudUpload className="w-4 h-4" />
+                    <span>{cloudAction === 'notes' ? tx(uiLang, '上传中…', 'Uploading…') : tx(uiLang, '笔记存云端', 'Notes to Cloud')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className={onCloudBackupUpload ? 'pt-2.5 border-t space-y-1.5' : 'space-y-1.5'} style={{ borderColor: 'var(--border)' }}>
+              <div className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                {tx(uiLang, '本地离线文件备份', 'Local File Backup')}
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  onClick={handleExportJsonBackup}
+                  className="py-2.5 px-2 rounded-xl border text-xs font-medium flex flex-col items-center gap-1 active:scale-95"
+                  style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)', color: 'var(--accent)' }}
+                >
+                  <HardDriveDownload className="w-4 h-4" />
+                  <span>{tx(uiLang, '导出备份', 'Backup')}</span>
+                </button>
+                <button
+                  onClick={() => {
+                    triggerHaptic()
+                    backupInputRef.current?.click()
+                  }}
+                  className="py-2.5 px-2 rounded-xl border text-xs font-medium flex flex-col items-center gap-1 active:scale-95"
+                  style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)' }}
+                >
+                  <HardDriveUpload className="w-4 h-4" />
+                  <span>{tx(uiLang, '导入恢复', 'Restore')}</span>
+                </button>
+                <button
+                  onClick={handleExportNotesMd}
+                  className="py-2.5 px-2 rounded-xl border text-xs font-medium flex flex-col items-center gap-1 active:scale-95"
+                  style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)' }}
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{tx(uiLang, '导出笔记', 'Export MD')}</span>
+                </button>
+              </div>
             </div>
             <input
               ref={backupInputRef}
@@ -1154,7 +1616,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       {tx(uiLang, '哲启明思', 'Lumen Philosophy')}
                     </div>
                     <div className="text-xs mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
-                      {tx(uiLang, `版本 v${APP_VERSION_SEMVER}`, `Version v${APP_VERSION_SEMVER}`)}
+                      {tx(uiLang, `版本 ${APP_VERSION_LABEL}`, `Version ${APP_VERSION_LABEL}`)}
                       {IS_647_EDITION ? tx(uiLang, ' · 647定制版', ' · 647 Edition') : ''}
                     </div>
                   </div>

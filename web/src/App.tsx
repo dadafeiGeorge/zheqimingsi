@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BookmarkCheck, Library, Radio, Settings, Sparkles } from 'lucide-react'
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BookOpen, BookmarkCheck, Library, Radio, Settings, Sparkles } from 'lucide-react'
 import type {
   AiConversation,
   AiSettings,
@@ -8,12 +8,14 @@ import type {
   BookmarkItem,
   CustomReadingZone,
   HighlightItem,
+  LightThemeId,
   RadioQueueItem,
   RadioSettings,
-  RadioState,
   ReaderSettings,
+  ReadingAnchor,
   ReadingProgress,
   StudyStats,
+  ThemeId,
   TranslationSettings,
   UserCollection,
 } from './types'
@@ -23,7 +25,9 @@ import { tx, useUiLang } from './services/i18n'
 import {
   dispatchRegisteredBackHandlers,
   getPlatform,
+  getSystemDarkMode,
   notifyToast,
+  subscribeSystemDarkMode,
   subscribeToast,
   syncSystemChrome,
   triggerHaptic,
@@ -43,6 +47,7 @@ import {
   loadStats,
   loadTranslationSettings,
   loadUserCollections,
+  normalizeMobileBottomTabs,
   saveAiConversations,
   saveAiSettings,
   saveBookmarks,
@@ -56,17 +61,46 @@ import {
 } from './services/storage'
 import { TitleBar } from './components/TitleBar'
 import { LibraryView } from './components/LibraryView'
-import { ReaderView } from './components/ReaderView'
-import { RadioStudioView } from './components/RadioStudioView'
-import { NotesHubView } from './components/NotesHubView'
-import { SettingsView } from './components/SettingsView'
 import { MiniRadioDock } from './components/MiniRadioDock'
-import { AiAssistantPanel } from './components/AiAssistantPanel'
-import { AiSettingsModal } from './components/AiSettingsModal'
-import { TranslationSettingsModal } from './components/TranslationSettingsModal'
+import { SyncResume } from './components/SyncResume'
+import type { AiSaveNoteMeta } from './components/AiAssistantPanel'
+import { createSyncClient, SYNC_APPLIED_EVENT, type ResumeItem } from './services/sync/client'
+import { FLUSH_READING_EVENT } from './hooks/useReadingPosition'
+
+const ReaderView = lazy(() => import('./components/ReaderView').then((m) => ({ default: m.ReaderView })))
+const RadioStudioView = lazy(() =>
+  import('./components/RadioStudioView').then((m) => ({ default: m.RadioStudioView }))
+)
+const NotesHubView = lazy(() => import('./components/NotesHubView').then((m) => ({ default: m.NotesHubView })))
+const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })))
+const AiAssistantPanel = lazy(() =>
+  import('./components/AiAssistantPanel').then((m) => ({ default: m.AiAssistantPanel }))
+)
+const AiSettingsModal = lazy(() =>
+  import('./components/AiSettingsModal').then((m) => ({ default: m.AiSettingsModal }))
+)
+const TranslationSettingsModal = lazy(() =>
+  import('./components/TranslationSettingsModal').then((m) => ({ default: m.TranslationSettingsModal }))
+)
+const SyncSettings = lazy(() => import('./components/SyncSettings').then((m) => ({ default: m.SyncSettings })))
 
 export default function App() {
   const [uiLang] = useUiLang()
+  const syncClient = useMemo(() => createSyncClient(), [])
+  const [syncState, setSyncState] = useState(() => syncClient.getState())
+  useEffect(() => {
+    const unsubscribe = syncClient.subscribe(setSyncState)
+    const stop = syncClient.start()
+    // 首屏渲染稳定后在后台静默预热阅读器分包，打开第一本书保持瞬开体验
+    const warmTimer = window.setTimeout(() => {
+      void import('./components/ReaderView')
+    }, 1200)
+    return () => {
+      window.clearTimeout(warmTimer)
+      unsubscribe()
+      stop()
+    }
+  }, [syncClient])
   const [activeTab, setActiveTab] = useState<AppTab>('library')
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [windowFullscreen, setWindowFullscreen] = useState(false)
@@ -80,9 +114,22 @@ export default function App() {
   const [books, setBooks] = useState<BookCatalogItem[]>(() => getInitialCatalogSync())
   const [catalogReady, setCatalogReady] = useState<boolean>(() => books.length > 0)
   const [catalogError, setCatalogError] = useState<string | null>(null)
-  const [settings, setSettings] = useState<ReaderSettings>(() => loadReaderSettings())
+  const [settings, setSettings] = useState<ReaderSettings>(() => {
+    const loaded = loadReaderSettings()
+    const prefLight: LightThemeId =
+      loaded.preferredLightTheme === 'sepia' || loaded.preferredLightTheme === 'sage' || loaded.preferredLightTheme === 'paper'
+        ? loaded.preferredLightTheme
+        : loaded.theme === 'sepia' || loaded.theme === 'sage'
+        ? loaded.theme
+        : 'paper'
+    const resolvedTheme = loaded.followSystemTheme ? (getSystemDarkMode() ? 'night' : prefLight) : loaded.theme
+    return { ...loaded, preferredLightTheme: prefLight, theme: resolvedTheme }
+  })
   const [radioSettings, setRadioSettings] = useState<RadioSettings>(() => loadRadioSettings())
-  const [radio, setRadio] = useState<RadioState>(() => radioEngine.getState())
+  const [isRadioPlaying, setIsRadioPlaying] = useState<boolean>(() => {
+    const st = radioEngine.getState().status
+    return st === 'playing' || st === 'loading'
+  })
   const [progressMap, setProgressMap] = useState<Record<string, ReadingProgress>>(() => loadAllProgress())
   const [favorites, setFavorites] = useState<string[]>(() => loadFavorites())
   const [userCollections, setUserCollections] = useState<UserCollection[]>(() => loadUserCollections())
@@ -98,11 +145,15 @@ export default function App() {
   const [showAiSettings, setShowAiSettings] = useState(false)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
+  const readerOpenTokenRef = useRef(0)
   const [readerTarget, setReaderTarget] = useState<{
     bookId: string
     chapterIndex: number
     blockIndex: number
     scrollRatio?: number
+    anchor?: ReadingAnchor
+    highlightJump?: boolean
+    token: number
   } | null>(null)
   // 移动端书架当前所在合集由 App 统一持有，且 LibraryView 保持挂载，确保「合集 → 阅读 → 返回」100% 精准回到原合集
   const [mobileShelfTarget, setMobileShelfTarget] = useState<string | null>(null)
@@ -115,9 +166,23 @@ export default function App() {
   const lastBackExitPressRef = useRef<number>(0)
   const toastTimerRef = useRef<number | null>(null)
 
-  const isRadioPlaying = radio.status === 'playing' || radio.status === 'loading'
   activeTabRef.current = activeTab
   isRadioPlayingRef.current = isRadioPlaying
+
+  // 订阅手机/系统深浅色切换事件：开启「跟随系统主题」时实时联动切换（浅色始终回到用户选定的默认浅色主题）
+  useEffect(() => {
+    return subscribeSystemDarkMode((nextDark) => {
+      setSettings((prev) => {
+        if (!prev.followSystemTheme) return prev
+        const prefLight: LightThemeId = prev.preferredLightTheme || 'paper'
+        const target: ThemeId = nextDark ? 'night' : prefLight
+        if (prev.theme === target) return prev
+        const next: ReaderSettings = { ...prev, theme: target }
+        saveReaderSettings(next)
+        return next
+      })
+    })
+  }, [])
 
   // 全局统一轻盈 Toast 订阅
   useEffect(() => {
@@ -132,6 +197,7 @@ export default function App() {
   }, [])
 
   const navigateToTab = useCallback((next: AppTab) => {
+    window.dispatchEvent(new Event(FLUSH_READING_EVENT))
     setActiveTab((prev) => {
       if (prev === next) return prev
       if (next === 'library') {
@@ -148,6 +214,7 @@ export default function App() {
   }, [])
 
   const navigateBack = useCallback(() => {
+    window.dispatchEvent(new Event(FLUSH_READING_EVENT))
     lastTabExitAtRef.current = Date.now()
     const prev = tabHistoryRef.current.pop()
     if (prev && prev !== activeTabRef.current) {
@@ -194,6 +261,7 @@ export default function App() {
     const raf1 = window.requestAnimationFrame(() => {
       raf2 = window.requestAnimationFrame(() => {
         window.electronAPI?.notifyRendererReady?.()
+        window.AndroidBridge?.notifyRendererReady?.()
       })
     })
     return () => {
@@ -209,15 +277,22 @@ export default function App() {
     return () => window.removeEventListener('resize', onResize)
   }, [refreshCatalog])
 
-  // 同步系统主题、状态栏、移动端常亮与桌面端最小化到托盘设置
+  // 同步系统主题、OLED 纯黑、状态栏、开屏主题模式、移动端常亮与桌面端最小化到托盘设置
   useEffect(() => {
-    syncSystemChrome(settings.theme)
+    syncSystemChrome(settings.theme, Boolean(settings.oledPureBlack), Boolean(settings.followSystemTheme))
     try {
       window.AndroidBridge?.setKeepScreenOn(settings.keepScreenOn)
       window.AndroidBridge?.setVolumeKeyTurn(settings.volumeKeyTurn)
       window.electronAPI?.setMinimizeToTray?.(settings.minimizeToTray)
     } catch {}
-  }, [settings.theme, settings.keepScreenOn, settings.volumeKeyTurn, settings.minimizeToTray])
+  }, [
+    settings.theme,
+    settings.oledPureBlack,
+    settings.followSystemTheme,
+    settings.keepScreenOn,
+    settings.volumeKeyTurn,
+    settings.minimizeToTray,
+  ])
 
   // 挂载 Android 系统返回键与手势侧滑返回处理入口
   useEffect(() => {
@@ -253,12 +328,13 @@ export default function App() {
     }
   }, [navigateBack])
 
-  // 订阅电台引擎状态、桌面端媒体快捷键与全屏状态变更
+  // 订阅电台引擎粗粒度播报状态（彻底解耦：进度时间滴答不再触发 App / 书馆重渲染）、桌面端媒体快捷键与全屏状态变更
   useEffect(() => {
     const unsub = radioEngine.subscribe((next) => {
-      setRadio(next)
-      if (next.status === 'playing' || next.status === 'loading' || next.status === 'paused') {
-        setRadioDockVisible(true)
+      const playing = next.status === 'playing' || next.status === 'loading'
+      setIsRadioPlaying((prev) => (prev === playing ? prev : playing))
+      if (playing || next.status === 'paused') {
+        setRadioDockVisible((prev) => (prev ? prev : true))
       }
     })
     const unsubMedia = window.electronAPI?.onMediaCommand((cmd) => {
@@ -356,16 +432,39 @@ export default function App() {
     setStats(loadStats())
   }, [activeTab])
 
-  const handleUpdateSettings = (partial: Partial<ReaderSettings>) => {
+  const handleUpdateSettings = useCallback((partial: Partial<ReaderSettings>) => {
     setSettings((prev) => {
-      const next = { ...prev, ...partial }
+      const next: ReaderSettings = { ...prev, ...partial }
+      // 只要用户手动选择任意浅色主题（宣纸/羊皮/青苔），即记住为新的默认浅色主题
+      if (partial.theme === 'paper' || partial.theme === 'sepia' || partial.theme === 'sage') {
+        next.preferredLightTheme = partial.theme
+        // 若当前系统处于深色且已开启跟随系统，用户主动点选浅色主题时退出跟随系统以立即生效
+        if (next.followSystemTheme && partial.followSystemTheme === undefined && getSystemDarkMode()) {
+          next.followSystemTheme = false
+        }
+      } else if (partial.theme === 'night' && partial.followSystemTheme === undefined && prev.followSystemTheme) {
+        if (!getSystemDarkMode()) {
+          next.followSystemTheme = false
+        }
+      }
+      if (partial.followSystemTheme === true) {
+        const prefLight: LightThemeId =
+          next.preferredLightTheme === 'sepia' || next.preferredLightTheme === 'sage' || next.preferredLightTheme === 'paper'
+            ? next.preferredLightTheme
+            : 'paper'
+        next.preferredLightTheme = prefLight
+        next.theme = getSystemDarkMode() ? 'night' : prefLight
+      }
       saveReaderSettings(next)
       return next
     })
-  }
+  }, [])
 
   const handleResetSettings = () => {
-    const fresh = { ...DEFAULT_READER_SETTINGS }
+    const fresh: ReaderSettings = {
+      ...DEFAULT_READER_SETTINGS,
+      mobileBottomTabs: settings.mobileBottomTabs,
+    }
     saveReaderSettings(fresh)
     setSettings(fresh)
   }
@@ -397,7 +496,17 @@ export default function App() {
   }
 
   const handleOpenBook = useCallback(
-    (bookId: string, chapterIndex?: number, blockIndex = 0) => {
+    (
+      bookId: string,
+      chapterIndex?: number,
+      blockIndex?: number,
+      options?: { anchor?: ReadingAnchor; highlightJump?: boolean }
+    ) => {
+      window.dispatchEvent(new Event(FLUSH_READING_EVENT))
+      if (blockIndex !== undefined && blockIndex < 0) {
+        notifyToast('该批注尚未匹配到新版正文，已打开原章节')
+        blockIndex = 0
+      }
       const book = books.find((b) => b.id === bookId)
       const savedProg = loadAllProgress()[bookId]
       const targetChapter =
@@ -406,11 +515,25 @@ export default function App() {
           : savedProg
           ? savedProg.chapterIndex
           : book?.firstBodyChapter || 0
-      const scrollRatio =
-        blockIndex === 0 && savedProg && savedProg.chapterIndex === targetChapter
-          ? savedProg.scrollRatio || 0
-          : 0
-      setReaderTarget({ bookId, chapterIndex: targetChapter, blockIndex, scrollRatio })
+      const useSaved = Boolean(
+        !options?.anchor &&
+          savedProg &&
+          savedProg.chapterIndex === targetChapter &&
+          (blockIndex === undefined || blockIndex === (savedProg.blockIndex || 0))
+      )
+      const resolvedBlock = blockIndex ?? (useSaved && savedProg ? savedProg.blockIndex : 0)
+      const isExplicitJump = Boolean(
+        options?.highlightJump ?? (!useSaved && typeof blockIndex === 'number' && blockIndex > 0)
+      )
+      setReaderTarget({
+        bookId,
+        chapterIndex: targetChapter,
+        blockIndex: resolvedBlock,
+        scrollRatio: useSaved && savedProg ? savedProg.scrollRatio || 0 : 0,
+        anchor: options?.anchor ?? (useSaved && savedProg ? savedProg.anchor : undefined),
+        highlightJump: isExplicitJump,
+        token: ++readerOpenTokenRef.current,
+      })
       navigateToTab('reader')
     },
     [books, navigateToTab]
@@ -425,7 +548,7 @@ export default function App() {
       }
       if (tab === 'reader') {
         if (readerTarget) {
-          navigateToTab('reader')
+          handleOpenBook(readerTarget.bookId)
           return
         }
         if (mostRecentProgress) {
@@ -464,49 +587,93 @@ export default function App() {
     refreshCatalog()
   }
 
-  const handleSaveUserCollections = (next: UserCollection[]) => {
+  useEffect(() => {
+    const refreshFromSync = () => {
+      setProgressMap(loadAllProgress())
+      setHighlights(loadHighlights())
+      setBookmarks(loadBookmarks())
+      setFavorites(loadFavorites())
+      setUserCollections(loadUserCollections())
+      setCustomZones(loadCustomZones())
+      setStats(loadStats())
+      refreshCatalog()
+    }
+    window.addEventListener(SYNC_APPLIED_EVENT, refreshFromSync)
+    return () => window.removeEventListener(SYNC_APPLIED_EVENT, refreshFromSync)
+  }, [refreshCatalog])
+
+  const handleRemoteResume = useCallback(
+    async (item: ResumeItem) => {
+      window.dispatchEvent(new Event(FLUSH_READING_EVENT))
+      const target = await syncClient.resume(item)
+      setReaderTarget({
+        bookId: target.bookId,
+        chapterIndex: target.anchor.chapterIndex,
+        blockIndex: target.anchor.blockIndex,
+        anchor: target.anchor,
+        highlightJump: false,
+        token: ++readerOpenTokenRef.current,
+      })
+      navigateToTab('reader')
+    },
+    [syncClient, navigateToTab]
+  )
+
+  const handleSaveUserCollections = useCallback((next: UserCollection[]) => {
     setUserCollections(next)
     saveUserCollections(next)
-  }
+  }, [])
 
-  const handleSaveCustomZones = (next: CustomReadingZone[]) => {
+  const handleSaveCustomZones = useCallback((next: CustomReadingZone[]) => {
     setCustomZones(next)
     saveCustomZones(next)
-  }
+  }, [])
 
-  const handlePlayBookRadio = (bookId: string, chapterIndex?: number, blockIndex = 0) => {
-    const book = books.find((b) => b.id === bookId)
-    const savedRadio = radioEngine.getSavedBookCheckpoint(bookId)
-    if (savedRadio && blockIndex === 0 && (typeof chapterIndex !== 'number' || savedRadio.chapterIndex === chapterIndex)) {
-      radioEngine.playChapter(bookId, savedRadio.chapterIndex, savedRadio.blockIndex, 'current', {
-        allowFrontMatter: true,
-        startSegmentIndex: savedRadio.segmentIndex,
-        startTimeSec: savedRadio.segmentTime,
-      })
-    } else {
-      const targetChapter =
-        typeof chapterIndex === 'number' ? chapterIndex : book?.firstBodyChapter || 0
-      radioEngine.playChapter(bookId, targetChapter, blockIndex, 'current')
-    }
-    if (activeTab === 'library') {
-      navigateToTab('radio')
-    }
-  }
+  const handlePlayBookRadio = useCallback(
+    (bookId: string, chapterIndex?: number, blockIndex = 0) => {
+      const book = books.find((b) => b.id === bookId)
+      const savedRadio = radioEngine.getSavedBookCheckpoint(bookId)
+      if (savedRadio && blockIndex === 0 && (typeof chapterIndex !== 'number' || savedRadio.chapterIndex === chapterIndex)) {
+        radioEngine.playChapter(bookId, savedRadio.chapterIndex, savedRadio.blockIndex, 'current', {
+          allowFrontMatter: true,
+          startSegmentIndex: savedRadio.segmentIndex,
+          startTimeSec: savedRadio.segmentTime,
+        })
+      } else {
+        const targetChapter =
+          typeof chapterIndex === 'number' ? chapterIndex : book?.firstBodyChapter || 0
+        radioEngine.playChapter(bookId, targetChapter, blockIndex, 'current')
+      }
+      if (activeTabRef.current === 'library') {
+        navigateToTab('radio')
+      }
+    },
+    [books, navigateToTab]
+  )
 
-  const handleToggleFavorite = (bookId: string) => {
+  const handlePlayBookRadioFromLibrary = useCallback(
+    (id: string, ch?: number) => {
+      handlePlayBookRadio(id, ch, 0)
+    },
+    [handlePlayBookRadio]
+  )
+
+  const handleToggleFavorite = useCallback((bookId: string) => {
     setFavorites((prev) => {
       const next = prev.includes(bookId) ? prev.filter((id) => id !== bookId) : [bookId, ...prev]
       saveFavorites(next)
       return next
     })
-  }
+  }, [])
 
-  const handleAddHighlight = (input: HighlightItem | HighlightItem[]) => {
+  const handleAddHighlight = useCallback((input: HighlightItem | HighlightItem[]) => {
     const incoming = Array.isArray(input) ? input : [input]
+    const now = Date.now()
     setHighlights((prev) => {
       const map = new Map(prev.map((h) => [h.id, h]))
       const newOnes: HighlightItem[] = []
-      for (const item of incoming) {
+      for (const raw of incoming) {
+        const item: HighlightItem = { ...raw, updatedAt: raw.updatedAt ?? now }
         if (map.has(item.id)) {
           map.set(item.id, item)
         } else {
@@ -517,7 +684,35 @@ export default function App() {
       saveHighlights(next)
       return next
     })
-  }
+  }, [])
+
+  const handleSaveAiReplyAsNote = useCallback(
+    (aiReply: string, quoteText?: string, meta?: AiSaveNoteMeta) => {
+      const cleanReply = aiReply.trim()
+      if (!cleanReply) return
+      const matchedBook = meta?.bookId ? books.find((b) => b.id === meta.bookId) : undefined
+      const excerpt =
+        quoteText?.trim() ||
+        meta?.userQuestion?.trim() ||
+        cleanReply.slice(0, 140)
+      handleAddHighlight({
+        id: `hl_ai_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        bookId: matchedBook?.id || meta?.bookId || 'ai_philosophy_notes',
+        bookTitle: matchedBook?.title || meta?.bookTitle || 'AI 哲思问答',
+        author: matchedBook?.author || 'AI 哲思导师',
+        chapterIndex: 0,
+        chapterTitle: meta?.chapterTitle || meta?.convTitle || 'AI 对话摘录',
+        blockIndex: 0,
+        text: excerpt,
+        note: `【AI 解读】\n${cleanReply}`,
+        color: 'indigo',
+        style: 'highlight',
+        createdAt: Date.now(),
+      })
+      notifyToast('已加入思想笔记与批注')
+    },
+    [books, handleAddHighlight]
+  )
 
   const handleDeleteHighlight = (id: string) => {
     setHighlights((prev) => {
@@ -537,7 +732,8 @@ export default function App() {
         next = prev.filter((b) => b.id !== exists.id)
         notifyToast('已移除本章书签')
       } else {
-        next = [{ ...item, id: `bm_${Date.now().toString(36)}`, createdAt: Date.now() }, ...prev]
+        const now = Date.now()
+        next = [{ ...item, id: `bm_${now.toString(36)}`, createdAt: now, updatedAt: now }, ...prev]
         notifyToast('已添加本章书签')
       }
       saveBookmarks(next)
@@ -606,12 +802,23 @@ export default function App() {
     saveRadioQueue([])
   }
 
-  // 手机端/APK 进入阅读页后交由阅读器原生沉浸模式接管全屏阅读区；AI 页自带顶栏，手机端隐藏全局标题栏避免双顶栏拥挤
+  // 手机端/APK：底部功能栏中仅「书馆」页保留全局顶部栏，其余页面（阅读、电台、AI、笔记、设置）取消顶部栏以释放更大沉浸空间
   const isMobileViewport = getPlatform() === 'android' || isCompactViewport
   const isMobileImmersiveReader = activeTab === 'reader' && isMobileViewport
   const hideChrome = (activeTab === 'reader' && isFullscreen) || isMobileImmersiveReader
-  const hideTitleBar = hideChrome || (activeTab === 'ai' && isMobileViewport)
+  const hideTitleBar = hideChrome || (isMobileViewport && activeTab !== 'library')
   const hasQuickReadableBook = Boolean(readerTarget || mostRecentProgress || books.length > 0)
+  const mobileNavItems = useMemo(() => {
+    const catalog: Record<AppTab, { id: AppTab; label: string; icon: React.ReactNode }> = {
+      library: { id: 'library', label: tx(uiLang, '书馆', 'Library'), icon: <Library className="w-5 h-5" /> },
+      reader: { id: 'reader', label: tx(uiLang, '阅读', 'Reader'), icon: <BookOpen className="w-5 h-5" /> },
+      radio: { id: 'radio', label: tx(uiLang, '电台', 'Radio'), icon: <Radio className="w-5 h-5" /> },
+      ai: { id: 'ai', label: 'AI', icon: <Sparkles className="w-5 h-5" /> },
+      notes: { id: 'notes', label: tx(uiLang, '笔记', 'Notes'), icon: <BookmarkCheck className="w-5 h-5" /> },
+      settings: { id: 'settings', label: tx(uiLang, '设置', 'Settings'), icon: <Settings className="w-5 h-5" /> },
+    }
+    return normalizeMobileBottomTabs(settings.mobileBottomTabs).map((id) => catalog[id])
+  }, [settings.mobileBottomTabs, uiLang])
 
   return (
     <div className="h-full w-full flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}>
@@ -648,6 +855,14 @@ export default function App() {
           <>
             <div className={activeTab === 'library' ? 'h-full w-full' : 'hidden'}>
               <LibraryView
+                continuation={
+                  <SyncResume
+                    state={syncState}
+                    latestLocalBookId={mostRecentProgress?.bookId}
+                    onResume={handleRemoteResume}
+                    onRefresh={() => void syncClient.sync()}
+                  />
+                }
                 isActive={activeTab === 'library'}
                 mobileShelfTarget={mobileShelfTarget}
                 onChangeMobileShelfTarget={setMobileShelfTarget}
@@ -660,26 +875,28 @@ export default function App() {
                 onSaveUserCollections={handleSaveUserCollections}
                 onSaveCustomZones={handleSaveCustomZones}
                 onOpenBook={handleOpenBook}
-                onPlayBookRadio={(id, ch) => handlePlayBookRadio(id, ch, 0)}
+                onPlayBookRadio={handlePlayBookRadioFromLibrary}
                 onLibraryChanged={refreshCatalog}
               />
             </div>
 
+            <Suspense fallback={<div className="h-full w-full" style={{ backgroundColor: 'var(--bg)' }} />}>
             {activeTab === 'reader' && readerTarget && (
               <ReaderView
-                key={readerTarget.bookId}
+                key={`${readerTarget.bookId}:${readerTarget.token}`}
                 bookId={readerTarget.bookId}
                 initialChapterIndex={readerTarget.chapterIndex}
                 initialBlockIndex={readerTarget.blockIndex}
                 initialScrollRatio={readerTarget.scrollRatio || 0}
+                initialAnchor={readerTarget.anchor}
+                initialHighlightJump={readerTarget.highlightJump}
                 settings={settings}
                 onUpdateSettings={handleUpdateSettings}
                 onResetSettings={handleResetSettings}
                 isFullscreen={isFullscreen}
                 isWindowFullscreen={windowFullscreen}
                 onToggleFullscreen={handleToggleFullscreen}
-                radio={radio}
-                highlights={highlights}
+                highlights={highlights.filter((item) => !item.locationUnresolved)}
                 bookmarks={bookmarks}
                 onAddHighlight={handleAddHighlight}
                 onDeleteHighlight={handleDeleteHighlight}
@@ -716,7 +933,6 @@ export default function App() {
                 favorites={favorites}
                 userCollections={userCollections}
                 customZones={customZones}
-                radio={radio}
                 radioSettings={radioSettings}
                 onUpdateRadioSettings={handleUpdateRadioSettings}
                 queue={radioQueue}
@@ -743,6 +959,8 @@ export default function App() {
                 onSaveConversations={handleSaveAiConversations}
                 onOpenAiSettings={() => setShowAiSettings(true)}
                 onOpenTranslationSettings={() => setShowTranslationSettings(true)}
+                notes={highlights}
+                onSaveAsNote={handleSaveAiReplyAsNote}
               />
             )}
 
@@ -759,11 +977,20 @@ export default function App() {
                 onJumpTo={handleOpenBook}
                 onPlayBookRadio={(id, ch) => handlePlayBookRadio(id, ch, 0)}
                 onDataImported={handleDataImported}
+                cloudBackupEnabled={syncState.unlocked}
+                onCloudBackupUpload={syncClient.uploadCloudBackup}
+                onCloudBackupRestore={syncClient.downloadCloudBackup}
+                onCloudNotesUpload={syncClient.uploadCloudNotesMarkdown}
               />
             )}
 
             {activeTab === 'settings' && (
               <SettingsView
+                syncSettings={<SyncSettings client={syncClient} state={syncState} />}
+                cloudBackupEnabled={syncState.unlocked}
+                onCloudBackupUpload={syncClient.uploadCloudBackup}
+                onCloudBackupRestore={syncClient.downloadCloudBackup}
+                onCloudNotesUpload={syncClient.uploadCloudNotesMarkdown}
                 settings={settings}
                 onUpdateSettings={handleUpdateSettings}
                 onResetSettings={handleResetSettings}
@@ -784,14 +1011,14 @@ export default function App() {
                 onLibraryChanged={refreshCatalog}
               />
             )}
+            </Suspense>
           </>
         )}
 
-        {/* 悬浮迷你电台条（仅在电台开启时显示，点击右侧 X 可随时停止并彻底收起） */}
+        {/* 悬浮迷你电台条（组件内部自订阅电台引擎，进条丝滑刷新且零拖累书馆重渲染） */}
         {activeTab !== 'radio' && !hideChrome && radioDockVisible && (
           <div className="absolute bottom-0 inset-x-0 pointer-events-none z-30">
             <MiniRadioDock
-              radio={radio}
               onTogglePlay={() => radioEngine.togglePlayPause()}
               onNext={() => radioEngine.nextSegment()}
               onOpenStudio={() => navigateToTab('radio')}
@@ -804,21 +1031,18 @@ export default function App() {
         )}
       </main>
 
-      {/* 移动端底部导航栏（5 入口：书馆 / 电台 / AI / 笔记 / 设置） */}
+      {/* 移动端底部自定义功能栏（默认：书馆 / 电台 / AI / 笔记 / 设置，可在设置页自由勾选） */}
       {!hideChrome && (
         <nav
-          className="md:hidden shrink-0 border-t safe-bottom grid grid-cols-5 z-30 select-none"
-          style={{ backgroundColor: 'var(--bg-glass)', borderColor: 'var(--border)', backdropFilter: 'blur(20px)' }}
+          className="md:hidden shrink-0 border-t safe-bottom grid z-30 select-none"
+          style={{
+            backgroundColor: 'var(--bg-glass)',
+            borderColor: 'var(--border)',
+            backdropFilter: 'blur(20px)',
+            gridTemplateColumns: `repeat(${mobileNavItems.length}, minmax(0, 1fr))`,
+          }}
         >
-          {(
-            [
-              ['library', tx(uiLang, '书馆', 'Library'), <Library className="w-5 h-5" />],
-              ['radio', tx(uiLang, '电台', 'Radio'), <Radio className="w-5 h-5" />],
-              ['ai', 'AI', <Sparkles className="w-5 h-5" />],
-              ['notes', tx(uiLang, '笔记', 'Notes'), <BookmarkCheck className="w-5 h-5" />],
-              ['settings', tx(uiLang, '设置', 'Settings'), <Settings className="w-5 h-5" />],
-            ] as const
-          ).map(([id, label, icon]) => {
+          {mobileNavItems.map(({ id, label, icon }) => {
             const active = activeTab === id
             return (
               <button
@@ -850,24 +1074,26 @@ export default function App() {
       )}
 
       {/* 全局翻译服务与双语配置弹窗 */}
-      {showTranslationSettings && (
-        <TranslationSettingsModal
-          settings={translationSettings}
-          aiSettings={aiSettings}
-          onUpdateSettings={handleUpdateTranslationSettings}
-          onOpenAiSettings={() => setShowAiSettings(true)}
-          onClose={() => setShowTranslationSettings(false)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {showTranslationSettings && (
+          <TranslationSettingsModal
+            settings={translationSettings}
+            aiSettings={aiSettings}
+            onUpdateSettings={handleUpdateTranslationSettings}
+            onOpenAiSettings={() => setShowAiSettings(true)}
+            onClose={() => setShowTranslationSettings(false)}
+          />
+        )}
 
-      {/* 全局 AI API 接口设置弹窗 */}
-      {showAiSettings && (
-        <AiSettingsModal
-          settings={aiSettings}
-          onUpdateSettings={handleUpdateAiSettings}
-          onClose={() => setShowAiSettings(false)}
-        />
-      )}
+        {/* 全局 AI API 接口设置弹窗 */}
+        {showAiSettings && (
+          <AiSettingsModal
+            settings={aiSettings}
+            onUpdateSettings={handleUpdateAiSettings}
+            onClose={() => setShowAiSettings(false)}
+          />
+        )}
+      </Suspense>
 
       {/* 全局统一轻盈提示胶囊（顶部居中悬浮，外层全宽居中避免 animate-float-in 覆盖水平位移） */}
       {toastMsg && (

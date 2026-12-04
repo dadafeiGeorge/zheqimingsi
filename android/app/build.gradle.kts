@@ -11,8 +11,8 @@ android {
         applicationId = "com.lumen.reader"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "1.3 (2026.11.29)"
+        versionCode = 8
+        versionName = "v1.4 beta版 (2026.12.03)"
     }
 
     buildTypes {

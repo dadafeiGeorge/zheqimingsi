@@ -40,6 +40,7 @@ import type {
   UserCollection,
 } from '../types'
 import { BookCover, ShelfFolderCover, type ShelfFolderPreviewBook } from './BookCover'
+import { VirtualBookShelf } from './VirtualBookShelf'
 import {
   BookContextMenu,
   DeleteBookConfirmModal,
@@ -79,6 +80,8 @@ interface LibraryViewProps {
   onOpenBook: (bookId: string, chapterIndex?: number, blockIndex?: number) => void
   onPlayBookRadio: (bookId: string, chapterIndex?: number) => void
   onLibraryChanged: () => void
+  /** 预留给未来跨设备续读卡片的顶部扩展插槽，当前离线版默认不渲染 */
+  continuation?: React.ReactNode
 }
 
 interface CategoryDef {
@@ -125,7 +128,7 @@ function getBookLang(book: BookCatalogItem): BookLang {
   return book.lang === 'en' ? 'en' : 'zh'
 }
 
-export const LibraryView: React.FC<LibraryViewProps> = ({
+export const LibraryView: React.FC<LibraryViewProps> = React.memo(({
   isActive = true,
   mobileShelfTarget,
   onChangeMobileShelfTarget,
@@ -140,6 +143,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   onOpenBook,
   onPlayBookRadio,
   onLibraryChanged,
+  continuation,
 }) => {
   const [uiLang] = useUiLang()
   // 顶级阅读分区：'zh' | 'en' | 用户自定义阅读区 id（zone_xxx）
@@ -194,7 +198,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [bookContextMenu, setBookContextMenu] = useState<{ book: BookCatalogItem; x: number; y: number } | null>(null)
   const [uploadModal, setUploadModal] = useState<{
-    zone: BookLang
+    zone: string
     category: string
     collectionIds: string[]
     initialFiles?: StagedUploadFile[]
@@ -304,9 +308,39 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   ]
   const currentSortLabel = SORT_OPTIONS.find((s) => s.id === sortBy)?.label || '按最近阅读'
 
-  // 分区书籍统计
-  const zhBooks = useMemo(() => books.filter((b) => getBookLang(b) === 'zh'), [books])
-  const enBooks = useMemo(() => books.filter((b) => getBookLang(b) === 'en'), [books])
+  // 分区书籍统计（自定义阅读区专属导入的本地书籍严格隔离，不重复出现在中文书架 / 英文原典）
+  const customZoneBookIdSet = useMemo(() => {
+    const s = new Set<string>()
+    for (const z of customZones) {
+      for (const id of z.bookIds) s.add(id)
+    }
+    return s
+  }, [customZones])
+  const validCustomZoneIdSet = useMemo(() => new Set(customZones.map((z) => z.id)), [customZones])
+  const isExclusiveToCustomZone = (b: BookCatalogItem): boolean =>
+    Boolean(b.exclusiveZoneId && validCustomZoneIdSet.has(b.exclusiveZoneId)) ||
+    Boolean(b.isCustom && !b.exclusiveZoneId && b.category === '我的导入书架' && customZoneBookIdSet.has(b.id))
+
+  const zhBooks = useMemo(
+    () => books.filter((b) => !isExclusiveToCustomZone(b) && getBookLang(b) === 'zh'),
+    [books, customZoneBookIdSet, validCustomZoneIdSet]
+  )
+  const enBooks = useMemo(
+    () => books.filter((b) => !isExclusiveToCustomZone(b) && getBookLang(b) === 'en'),
+    [books, customZoneBookIdSet, validCustomZoneIdSet]
+  )
+  const customZoneBookCountMap = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const cz of customZones) {
+      const idSet = new Set(cz.bookIds)
+      let count = 0
+      for (const b of books) {
+        if (idSet.has(b.id) || b.exclusiveZoneId === cz.id) count += 1
+      }
+      map.set(cz.id, count)
+    }
+    return map
+  }, [customZones, books])
   const activeCustomZone = useMemo(
     () => (activeZone !== 'zh' && activeZone !== 'en' ? customZones.find((z) => z.id === activeZone) || null : null),
     [activeZone, customZones]
@@ -315,7 +349,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   const zoneBooks = useMemo(() => {
     if (activeCustomZone) {
       const idSet = new Set(activeCustomZone.bookIds)
-      return books.filter((b) => idSet.has(b.id))
+      return books.filter((b) => idSet.has(b.id) || b.exclusiveZoneId === activeCustomZone.id)
     }
     return activeZone === 'en' ? enBooks : zhBooks
   }, [activeCustomZone, activeZone, books, enBooks, zhBooks])
@@ -761,9 +795,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     }
   }
 
-  const handleDeleteCustomZone = (zoneId: string) => {
+  const handleDeleteCustomZone = async (zoneId: string) => {
     const target = customZones.find((z) => z.id === zoneId)
+    const orphaned = books.filter((b) => b.exclusiveZoneId === zoneId)
+    for (const b of orphaned) {
+      await reclassifyBook(b.id, { exclusiveZoneId: '' })
+    }
     onSaveCustomZones(customZones.filter((z) => z.id !== zoneId))
+    if (orphaned.length > 0) {
+      onLibraryChanged()
+    }
     setConfirmDeleteZoneId(null)
     setShowCustomZoneMenu(false)
     if (activeZone === zoneId) {
@@ -850,12 +891,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
   }
 
   const openUploadModal = (
-    zoneOverride?: BookLang,
+    zoneOverride?: string,
     catOverride?: string,
     colIdsOverride?: string[],
     initialFiles?: StagedUploadFile[]
   ) => {
-    const targetZone = zoneOverride || effectiveLangZone
+    const targetZone = zoneOverride || (activeCustomZone ? activeCustomZone.id : effectiveLangZone)
     const defaultCat =
       catOverride ||
       (activePublicCategory && activePublicCategory.zone === targetZone
@@ -864,7 +905,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const defaultCols =
       colIdsOverride !== undefined
         ? colIdsOverride
-        : activeUserCollection
+        : activeUserCollection &&
+          (activeUserCollection.zone === targetZone ||
+            (activeUserCollection.zone === 'all' && targetZone === 'zh'))
         ? [activeUserCollection.id]
         : []
     setUploadModal({ zone: targetZone, category: defaultCat, collectionIds: defaultCols, initialFiles })
@@ -894,7 +937,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     const text = await file.text()
     const added = await importLocalTextBook(file.name, text, {
       lang: effectiveLangZone,
-      category: activePublicCategory?.id || '我的导入书架',
+      category: activeCustomZone ? '我的导入书架' : activePublicCategory?.id || '我的导入书架',
+      exclusiveZoneId: activeCustomZone ? activeCustomZone.id : undefined,
     })
     if (activeCustomZone) {
       const now = Date.now()
@@ -907,31 +951,41 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       )
     }
     onLibraryChanged()
-    notifyToast(`已导入《${added.title}》`)
+    notifyToast(
+      activeCustomZone
+        ? `已导入《${added.title}》至「${activeCustomZone.name}」`
+        : `已导入《${added.title}》`
+    )
     e.target.value = ''
   }
 
   const handleUploadSubmit = async (payload: {
     files: StagedUploadFile[]
+    targetZoneId: string
     zone: BookLang
     category: string
     collectionIds: string[]
     customTitle?: string
     customAuthor?: string
   }) => {
+    const targetCustomZone =
+      payload.targetZoneId !== 'zh' && payload.targetZoneId !== 'en'
+        ? customZones.find((z) => z.id === payload.targetZoneId) || null
+        : null
     const addedBooks: BookCatalogItem[] = []
     for (const f of payload.files) {
       const added = await importLocalTextBook(f.name, f.content, {
         title: payload.files.length === 1 ? payload.customTitle : undefined,
         author: payload.customAuthor,
-        category: payload.category,
-        lang: payload.zone,
+        category: targetCustomZone ? '我的导入书架' : payload.category,
+        lang: targetCustomZone ? 'zh' : payload.zone,
+        exclusiveZoneId: targetCustomZone ? targetCustomZone.id : '',
       })
       addedBooks.push(added)
     }
+    const newIds = addedBooks.map((b) => b.id)
     if (payload.collectionIds.length > 0 && addedBooks.length > 0) {
       const now = Date.now()
-      const newIds = addedBooks.map((b) => b.id)
       const nextCols = userCollections.map((c) =>
         payload.collectionIds.includes(c.id)
           ? { ...c, bookIds: Array.from(new Set([...newIds, ...c.bookIds])), updatedAt: now }
@@ -939,36 +993,48 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       )
       onSaveUserCollections(nextCols)
     }
-    if (activeCustomZone && addedBooks.length > 0) {
+    if (targetCustomZone && addedBooks.length > 0) {
       const now = Date.now()
-      const newIds = addedBooks.map((b) => b.id)
       onSaveCustomZones(
         customZones.map((z) =>
-          z.id === activeCustomZone.id
+          z.id === targetCustomZone.id
             ? { ...z, bookIds: Array.from(new Set([...newIds, ...z.bookIds])), updatedAt: now }
-            : z
+            : { ...z, bookIds: z.bookIds.filter((id) => !newIds.includes(id)) }
         )
       )
+    } else if (addedBooks.length > 0) {
+      // 如果复用到了之前存在于某个自定义阅读区的同名/同内容本地书，则将其移出自定义区避免重复
+      const newIdSet = new Set(newIds)
+      if (customZones.some((z) => z.bookIds.some((id) => newIdSet.has(id)))) {
+        const now = Date.now()
+        onSaveCustomZones(
+          customZones.map((z) =>
+            z.bookIds.some((id) => newIdSet.has(id))
+              ? { ...z, bookIds: z.bookIds.filter((id) => !newIdSet.has(id)), updatedAt: now }
+              : z
+          )
+        )
+      }
     }
     onLibraryChanged()
-    if (!activeCustomZone && payload.zone !== activeZone && payload.collectionIds.length === 0) {
-      setActiveZone(payload.zone)
+    if (payload.targetZoneId !== activeZone && payload.collectionIds.length === 0) {
+      setActiveZone(payload.targetZoneId)
       try {
-        localStorage.setItem('lumen_library_zone_v1', payload.zone)
+        localStorage.setItem('lumen_library_zone_v1', payload.targetZoneId)
       } catch {}
     }
     const shortCat = CATEGORY_SHORT_MAP[payload.category] || payload.category
     if (addedBooks.length === 1) {
       notifyToast(
-        activeCustomZone
-          ? `已上传《${addedBooks[0].title}》至「${activeCustomZone.name}」`
-          : `已上传《${addedBooks[0].title}》至「${shortCat}」`
+        targetCustomZone
+          ? `已上传《${addedBooks[0].title}》至「${targetCustomZone.name}」`
+          : `已上传《${addedBooks[0].title}》至「${payload.zone === 'en' ? '英文原典' : '中文书架'} · ${shortCat}」`
       )
     } else {
       notifyToast(
-        activeCustomZone
-          ? `已批量上传 ${addedBooks.length} 部图书至「${activeCustomZone.name}」`
-          : `已批量上传 ${addedBooks.length} 部图书至「${shortCat}」`
+        targetCustomZone
+          ? `已批量上传 ${addedBooks.length} 部图书至「${targetCustomZone.name}」`
+          : `已批量上传 ${addedBooks.length} 部图书至「${payload.zone === 'en' ? '英文原典' : '中文书架'} · ${shortCat}」`
       )
     }
   }
@@ -981,12 +1047,48 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
 
   const handleReclassifySave = async (
     book: BookCatalogItem,
-    patch: { lang: BookLang; category: string; title: string; author: string }
+    patch: { targetZoneId: string; lang: BookLang; category: string; title: string; author: string }
   ) => {
-    await reclassifyBook(book.id, patch)
+    const targetCustomZone =
+      patch.targetZoneId !== 'zh' && patch.targetZoneId !== 'en'
+        ? customZones.find((z) => z.id === patch.targetZoneId) || null
+        : null
+    const wasExclusive = isExclusiveToCustomZone(book)
+    await reclassifyBook(book.id, {
+      lang: patch.lang,
+      category: targetCustomZone ? '我的导入书架' : patch.category,
+      title: patch.title,
+      author: patch.author,
+      exclusiveZoneId: targetCustomZone ? targetCustomZone.id : '',
+    })
+    if (targetCustomZone) {
+      const now = Date.now()
+      onSaveCustomZones(
+        customZones.map((z) =>
+          z.id === targetCustomZone.id
+            ? { ...z, bookIds: Array.from(new Set([book.id, ...z.bookIds])), updatedAt: now }
+            : z.bookIds.includes(book.id)
+            ? { ...z, bookIds: z.bookIds.filter((id) => id !== book.id), updatedAt: now }
+            : z
+        )
+      )
+    } else if (wasExclusive) {
+      const now = Date.now()
+      onSaveCustomZones(
+        customZones.map((z) =>
+          z.bookIds.includes(book.id)
+            ? { ...z, bookIds: z.bookIds.filter((id) => id !== book.id), updatedAt: now }
+            : z
+        )
+      )
+    }
     onLibraryChanged()
     const shortCat = CATEGORY_SHORT_MAP[patch.category] || patch.category
-    notifyToast(`已将《${patch.title}》归类至「${shortCat}」`)
+    notifyToast(
+      targetCustomZone
+        ? `已将《${patch.title}》归入「${targetCustomZone.name}」`
+        : `已将《${patch.title}》归类至「${patch.lang === 'en' ? '英文原典' : '中文书架'} · ${shortCat}」`
+    )
   }
 
   const handleMoveBookToPublicCategory = async (
@@ -994,7 +1096,18 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
     targetZone: BookLang,
     targetCategory: string
   ) => {
-    await reclassifyBook(book.id, { lang: targetZone, category: targetCategory })
+    const wasExclusive = isExclusiveToCustomZone(book)
+    await reclassifyBook(book.id, { lang: targetZone, category: targetCategory, exclusiveZoneId: '' })
+    if (wasExclusive) {
+      const now = Date.now()
+      onSaveCustomZones(
+        customZones.map((z) =>
+          z.bookIds.includes(book.id)
+            ? { ...z, bookIds: z.bookIds.filter((id) => id !== book.id), updatedAt: now }
+            : z
+        )
+      )
+    }
     onLibraryChanged()
     const shortCat = CATEGORY_SHORT_MAP[targetCategory] || targetCategory
     notifyToast(`已将《${book.title}》归入「${shortCat}」`)
@@ -1377,137 +1490,134 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           )}
         </div>
       </div>
-    ) : viewMode === 'grid' ? (
-      <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-x-3 gap-y-4 md:gap-5">
-        {filteredBooks.map((book) => {
+    ) : (
+      <VirtualBookShelf
+        items={filteredBooks}
+        mode={viewMode}
+        scrollContainerRef={scrollContainerRef}
+        isActive={isActive}
+        resetKey={`${activeZone}:${selectedCollection}:${mobileShelfTarget ?? 'home'}:${sortBy}`}
+        renderItem={(book) => {
           const prog = progressMap[book.id]
           const isFav = favorites.includes(book.id)
           const inColCount = bookToCollectionIds.get(book.id)?.length || 0
-          const pct = prog ? Math.round(((prog.chapterIndex + 1) / Math.max(1, book.chapterCount)) * 100) : 0
           const bLang = getBookLang(book)
 
-          return (
-            <div
-              key={book.id}
-              onClick={() => onOpenBook(book.id, prog?.chapterIndex, prog?.blockIndex || 0)}
-              onContextMenu={(e) => openBookContextMenu(e, book)}
-              className="group cursor-pointer flex flex-col"
-            >
-              <div className="relative">
-                <BookCover
-                  title={book.title}
-                  author={book.author}
-                  category={book.category}
-                  palette={book.coverPalette}
-                  monogram={book.monogram}
-                  lang={bLang}
-                  bilingual={book.bilingual}
-                  className="group-hover:-translate-y-1.5 group-hover:shadow-xl"
-                />
+          if (viewMode === 'grid') {
+            const pct = prog ? Math.round(((prog.chapterIndex + 1) / Math.max(1, book.chapterCount)) * 100) : 0
+            return (
+              <div
+                onClick={() => onOpenBook(book.id, prog?.chapterIndex, prog?.blockIndex || 0)}
+                onContextMenu={(e) => openBookContextMenu(e, book)}
+                className="group cursor-pointer flex flex-col"
+              >
+                <div className="relative">
+                  <BookCover
+                    title={book.title}
+                    author={book.author}
+                    category={book.category}
+                    palette={book.coverPalette}
+                    monogram={book.monogram}
+                    lang={bLang}
+                    bilingual={book.bilingual}
+                    className="group-hover:-translate-y-1.5 group-hover:shadow-xl"
+                  />
 
-                {/* 右上角：移动端仅留轻盈收藏心形，封面清爽无遮挡；桌面端悬浮显示合集按钮 */}
-                <div className="absolute top-1.5 right-1.5 md:top-2.5 md:right-2.5 flex flex-col gap-1.5">
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      triggerHaptic()
-                      onToggleFavorite(book.id)
-                    }}
-                    className="w-6 h-6 md:w-7 md:h-7 rounded-full flex items-center justify-center bg-black/30 md:bg-black/35 backdrop-blur-sm text-white/90 opacity-75 md:opacity-0 md:group-hover:opacity-100 transition-opacity active:scale-90"
-                    style={isFav ? { opacity: 1 } : undefined}
-                    title={isFav ? '取消收藏' : '加入收藏'}
-                  >
-                    <Heart className={`w-3 h-3 md:w-3.5 md:h-3.5 ${isFav ? 'fill-red-400 text-red-400' : ''}`} />
-                  </button>
+                  {/* 右上角：移动端仅留轻盈收藏心形，封面清爽无遮挡；桌面端悬浮显示合集按钮 */}
+                  <div className="absolute top-1.5 right-1.5 md:top-2.5 md:right-2.5 flex flex-col gap-1.5">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        triggerHaptic()
+                        onToggleFavorite(book.id)
+                      }}
+                      className="w-6 h-6 md:w-7 md:h-7 rounded-full flex items-center justify-center bg-black/30 md:bg-black/35 backdrop-blur-sm text-white/90 opacity-75 md:opacity-0 md:group-hover:opacity-100 transition-opacity active:scale-90"
+                      style={isFav ? { opacity: 1 } : undefined}
+                      title={isFav ? '取消收藏' : '加入收藏'}
+                    >
+                      <Heart className={`w-3 h-3 md:w-3.5 md:h-3.5 ${isFav ? 'fill-red-400 text-red-400' : ''}`} />
+                    </button>
 
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setQuickNewName('')
-                      setBookAssignTarget(book)
-                    }}
-                    className="hidden md:flex w-7 h-7 rounded-full items-center justify-center bg-black/35 backdrop-blur-sm text-white/90 opacity-0 group-hover:opacity-100 transition-opacity"
-                    style={inColCount > 0 ? { opacity: 1, backgroundColor: 'rgba(198,138,48,0.82)' } : undefined}
-                    title={inColCount > 0 ? `已收入 ${inColCount} 个自建合集` : '收入自建合集'}
-                  >
-                    <FolderPlus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {/* 桌面端快捷电台收听悬浮按钮（移动端已集成至底部「…」菜单） */}
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    onPlayBookRadio(book.id, prog?.chapterIndex)
-                  }}
-                  className="hidden md:flex absolute bottom-2.5 right-2.5 w-8 h-8 rounded-full items-center justify-center text-white shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-110"
-                  style={{ backgroundColor: 'var(--accent)' }}
-                  title="微软电台收听本书"
-                >
-                  <Headphones className="w-3.5 h-3.5" />
-                </button>
-
-                {/* 桌面端封面左下角更多菜单（移动端放在下方书名旁，不遮挡封面） */}
-                <button
-                  onClick={(e) => openBookContextMenu(e, book)}
-                  className="hidden md:flex absolute bottom-2.5 left-3.5 w-7 h-7 rounded-full items-center justify-center bg-black/40 backdrop-blur-sm text-white/90 opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/60"
-                  title="更多操作（右键图书亦可呼出）"
-                  aria-label="更多操作"
-                >
-                  <MoreVertical className="w-3.5 h-3.5" />
-                </button>
-
-                {/* 阅读进度角标 */}
-                {pct > 0 && (
-                  <div className="absolute bottom-0 inset-x-0 h-1 bg-black/30 rounded-b-xl overflow-hidden">
-                    <div className="h-full" style={{ width: `${pct}%`, backgroundColor: 'var(--gold)' }} />
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setQuickNewName('')
+                        setBookAssignTarget(book)
+                      }}
+                      className="hidden md:flex w-7 h-7 rounded-full items-center justify-center bg-black/35 backdrop-blur-sm text-white/90 opacity-0 group-hover:opacity-100 transition-opacity"
+                      style={inColCount > 0 ? { opacity: 1, backgroundColor: 'rgba(198,138,48,0.82)' } : undefined}
+                      title={inColCount > 0 ? `已收入 ${inColCount} 个自建合集` : '收入自建合集'}
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                )}
-              </div>
 
-              <div className="mt-1.5 md:mt-2.5 px-0.5">
-                <div className="flex items-start justify-between gap-0.5">
-                  <h3 className="font-serif font-semibold text-[12px] md:text-[13px] leading-snug line-clamp-2 group-hover:underline flex-1 min-w-0">
-                    {book.title}
-                  </h3>
+                  {/* 桌面端快捷电台收听悬浮按钮（移动端已集成至底部「…」菜单） */}
                   <button
                     onClick={(e) => {
-                      triggerHaptic()
-                      openBookContextMenu(e, book)
+                      e.stopPropagation()
+                      onPlayBookRadio(book.id, prog?.chapterIndex)
                     }}
-                    className="md:hidden -mr-1.5 -mt-0.5 w-6 h-6 rounded-lg flex items-center justify-center shrink-0 active:scale-90"
-                    style={{ color: 'var(--text-muted)' }}
+                    className="hidden md:flex absolute bottom-2.5 right-2.5 w-8 h-8 rounded-full items-center justify-center text-white shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-110"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                    title="微软电台收听本书"
+                  >
+                    <Headphones className="w-3.5 h-3.5" />
+                  </button>
+
+                  {/* 桌面端封面左下角更多菜单（移动端放在下方书名旁，不遮挡封面） */}
+                  <button
+                    onClick={(e) => openBookContextMenu(e, book)}
+                    className="hidden md:flex absolute bottom-2.5 left-3.5 w-7 h-7 rounded-full items-center justify-center bg-black/40 backdrop-blur-sm text-white/90 opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/60"
+                    title="更多操作（右键图书亦可呼出）"
                     aria-label="更多操作"
                   >
                     <MoreVertical className="w-3.5 h-3.5" />
                   </button>
+
+                  {/* 阅读进度角标 */}
+                  {pct > 0 && (
+                    <div className="absolute bottom-0 inset-x-0 h-1 bg-black/30 rounded-b-xl overflow-hidden">
+                      <div className="h-full" style={{ width: `${pct}%`, backgroundColor: 'var(--gold)' }} />
+                    </div>
+                  )}
                 </div>
-                <div className="flex items-center justify-between text-[10px] md:text-[11px] mt-0.5 gap-1" style={{ color: 'var(--text-muted)' }}>
-                  <span className="truncate">{book.author}</span>
-                  <span className="hidden md:inline shrink-0">{formatBookLength(book)}</span>
+
+                <div className="mt-1.5 md:mt-2.5 px-0.5">
+                  <div className="flex items-start justify-between gap-0.5">
+                    <h3 className="font-serif font-semibold text-[12px] md:text-[13px] leading-snug line-clamp-2 group-hover:underline flex-1 min-w-0">
+                      {book.title}
+                    </h3>
+                    <button
+                      onClick={(e) => {
+                        triggerHaptic()
+                        openBookContextMenu(e, book)
+                      }}
+                      className="md:hidden -mr-1.5 -mt-0.5 w-6 h-6 rounded-lg flex items-center justify-center shrink-0 active:scale-90"
+                      style={{ color: 'var(--text-muted)' }}
+                      aria-label="更多操作"
+                    >
+                      <MoreVertical className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] md:text-[11px] mt-0.5 gap-1" style={{ color: 'var(--text-muted)' }}>
+                    <span className="truncate">{book.author}</span>
+                    <span className="hidden md:inline shrink-0">{formatBookLength(book)}</span>
+                  </div>
                 </div>
               </div>
-            </div>
-          )
-        })}
-      </div>
-    ) : (
-      <div className="space-y-2.5">
-        {filteredBooks.map((book) => {
-          const prog = progressMap[book.id]
-          const isFav = favorites.includes(book.id)
-          const inColCount = bookToCollectionIds.get(book.id)?.length || 0
+            )
+          }
+
           const pct = prog
             ? Math.min(100, Math.max(1, Math.round(((prog.chapterIndex + 1) / Math.max(1, book.chapterCount)) * 100)))
             : 0
           const estHours =
             book.estReadMin >= 60 ? `约${(book.estReadMin / 60).toFixed(1)}小时` : `约${book.estReadMin}分钟`
           const shortCat = CATEGORY_SHORT_MAP[book.category] || book.category
-          const bLang = getBookLang(book)
 
           return (
             <div
-              key={book.id}
               onClick={() => onOpenBook(book.id, prog?.chapterIndex, prog?.blockIndex || 0)}
               onContextMenu={(e) => openBookContextMenu(e, book)}
               className="p-2.5 md:p-3.5 rounded-2xl border flex items-center gap-2.5 md:gap-4 cursor-pointer transition-all hover:translate-y-[-1px] active:scale-[0.99]"
@@ -1658,8 +1768,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               </div>
             </div>
           )
-        })}
-      </div>
+        }}
+      />
     )
 
   return (
@@ -1914,7 +2024,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   ...customZones.map((cz) => ({
                     id: cz.id,
                     label: cz.name,
-                    count: cz.bookIds.filter((id) => bookIdSet.has(id)).length,
+                    count: customZoneBookCountMap.get(cz.id) || 0,
                   })),
                 ].map((z) => {
                   const active = activeZone === z.id
@@ -2079,6 +2189,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                 </div>
               </section>
             )}
+
+            {/* 跨设备续读卡紧邻本地「最近阅读」下方，视觉归属自然统一 */}
+            {continuation}
 
             {/* 区块一：我的书架（凸显「+ 新建合集」与我的收藏、个人专属合集） */}
             <section className="space-y-3">
@@ -2693,6 +2806,9 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           </section>
         )}
 
+        {/* 桌面端：跨设备续读卡紧邻「最近阅读」卡片下方，搜索期间自动收起 */}
+        {!searchQuery.trim() && continuation}
+
         {/* 桌面端完整三层图书合集栏 */}
         <section
           className="rounded-2xl border p-4 space-y-3"
@@ -2718,7 +2834,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   ...customZones.map((cz) => ({
                     id: cz.id,
                     label: cz.name,
-                    count: cz.bookIds.filter((id) => bookIdSet.has(id)).length,
+                    count: customZoneBookCountMap.get(cz.id) || 0,
                     kind: 'custom' as const,
                   })),
                 ].map((z) => {
@@ -3173,7 +3289,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
               <button
                 onClick={() =>
                   openUploadModal(
-                    activeUserCollection.zone === 'en' ? 'en' : 'zh',
+                    activeUserCollection.zone === 'all' ? activeZone : activeUserCollection.zone,
                     undefined,
                     [activeUserCollection.id]
                   )
@@ -3358,7 +3474,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     triggerHaptic()
                     setShowMobileShelfMenu(false)
                     openUploadModal(
-                      activeUserCollection.zone === 'en' ? 'en' : 'zh',
+                      activeUserCollection.zone === 'all' ? activeZone : activeUserCollection.zone,
                       undefined,
                       [activeUserCollection.id]
                     )
@@ -3976,7 +4092,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
           initialCategory={uploadModal.category}
           initialCollectionIds={uploadModal.collectionIds}
           initialFiles={uploadModal.initialFiles}
-          activeCustomZoneName={activeCustomZone?.name}
+          customZones={customZones}
           zhCategories={ZH_CATEGORIES}
           enCategories={EN_CATEGORIES}
           userCollections={userCollections}
@@ -3990,6 +4106,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
         <ReclassifyBookModal
           book={reclassifyTarget}
           hasOverride={Boolean(bookOverridesMap[reclassifyTarget.id])}
+          customZones={customZones}
+          initialExclusiveZoneId={
+            reclassifyTarget.exclusiveZoneId && validCustomZoneIdSet.has(reclassifyTarget.exclusiveZoneId)
+              ? reclassifyTarget.exclusiveZoneId
+              : isExclusiveToCustomZone(reclassifyTarget)
+              ? customZones.find((z) => z.bookIds.includes(reclassifyTarget.id))?.id
+              : undefined
+          }
           zhCategories={ZH_CATEGORIES}
           enCategories={EN_CATEGORIES}
           onClose={() => setReclassifyTarget(null)}
@@ -4566,4 +4690,4 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
       </div>
     </div>
   )
-}
+})

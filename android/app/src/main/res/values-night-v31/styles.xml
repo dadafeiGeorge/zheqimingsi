@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.LumenReader" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">#121418</item>
+        <item name="android:statusBarColor">#121418</item>
+        <item name="android:navigationBarColor">#121418</item>
+        <item name="android:windowSplashScreenBackground">#121418</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_logo_v31</item>
+    </style>
+</resources>

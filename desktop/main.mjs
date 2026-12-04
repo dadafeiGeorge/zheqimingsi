@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerSaveBlocker, shell, Tray } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, powerSaveBlocker, safeStorage, shell, Tray } from 'electron'
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -384,7 +384,7 @@ function startLocalServer(webDir, libraryDir, cacheDir, onRevealWindow) {
 
       if (pathname === '/api/health') {
         const body = Buffer.from(
-          JSON.stringify({ ok: true, app: '哲启明思', version: '1.3.1', buildDate: '2026.11.30' }),
+          JSON.stringify({ ok: true, app: '哲启明思', version: 'v1.4 beta版', buildDate: '2026.12.03' }),
           'utf8'
         )
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': body.length })
@@ -418,9 +418,11 @@ function startLocalServer(webDir, libraryDir, cacheDir, onRevealWindow) {
       }
       const ext = path.extname(filePath).toLowerCase()
       const data = await fs.promises.readFile(filePath)
+      const isHashedAsset = pathname.startsWith('/assets/')
       res.writeHead(200, {
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
         'Content-Length': data.length,
+        'Cache-Control': isHashedAsset ? 'public, max-age=31536000, immutable' : 'no-cache',
       })
       res.end(data)
     } catch (err) {
@@ -607,7 +609,7 @@ function setupSystemTray(iconPath) {
   try {
     const icon = fs.existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty()
     tray = new Tray(icon)
-    tray.setToolTip('哲启明思 v1.3.1 (2026.11.30) · 哲学典藏阅读与微软电台')
+    tray.setToolTip('哲启明思 v1.4 beta版 (2026.12.03) · 哲学典藏阅读与微软电台')
     const showMainWindow = () => revealMainWindow()
     const menu = Menu.buildFromTemplate([
       { label: '显示哲启明思窗口', click: showMainWindow },
@@ -652,7 +654,7 @@ function createMainWindow() {
     minHeight: 600,
     frame: false,
     show: false,
-    title: '哲启明思 v1.3.1 (2026.11.30) · 哲学典藏阅读与电台',
+    title: '哲启明思 v1.4 beta版 (2026.12.03) · 哲学典藏阅读与电台',
     icon: cachedIconPath && fs.existsSync(cachedIconPath) ? cachedIconPath : undefined,
     backgroundColor: readSavedThemeBg(),
     webPreferences: {
@@ -664,68 +666,37 @@ function createMainWindow() {
     },
   })
 
-  // 双重就绪门控：必须同时满足 ready-to-show 与渲染进程首帧绘制完成（renderer-ready），再平滑淡入显现，彻底消除空白帧
-  let winReadyToShow = false
-  let rendererFrameReady = false
+  // 窗口就绪后立即以 100% 不透明度清晰显现（index.html 内置同主题品牌开屏动画，消除半透明残影与白屏等待）
   let hasPresentedOnce = false
   let fallbackShowTimer = null
 
-  const presentWindowSmoothly = () => {
+  const presentWindowNow = () => {
     if (hasPresentedOnce || !mainWindow || mainWindow.isDestroyed()) return
     hasPresentedOnce = true
     if (fallbackShowTimer) {
       clearTimeout(fallbackShowTimer)
       fallbackShowTimer = null
     }
-    try {
-      mainWindow.setOpacity(0)
-    } catch {}
     mainWindow.show()
     mainWindow.focus()
-    let step = 0
-    const totalSteps = 4
-    const fadeTimer = setInterval(() => {
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        clearInterval(fadeTimer)
-        return
-      }
-      step += 1
-      const alpha = Math.min(1, step / totalSteps)
-      try {
-        mainWindow.setOpacity(alpha)
-      } catch {
-        clearInterval(fadeTimer)
-        return
-      }
-      if (step >= totalSteps) {
-        clearInterval(fadeTimer)
-        forceWindowRepaint(mainWindow)
-      }
-    }, 12)
-  }
-
-  const tryPresentWindow = () => {
-    if (winReadyToShow && rendererFrameReady) {
-      presentWindowSmoothly()
-    }
+    forceWindowRepaint(mainWindow)
   }
 
   const onRendererReady = () => {
-    rendererFrameReady = true
-    tryPresentWindow()
+    presentWindowNow()
+    forceWindowRepaint(mainWindow)
   }
   ipcMain.once('renderer-ready', onRendererReady)
 
   mainWindow.once('ready-to-show', () => {
-    winReadyToShow = true
-    tryPresentWindow()
+    presentWindowNow()
   })
 
-  // 800ms 兜底定时器：防止极端异常下窗口迟迟不显现
+  // 450ms 兜底定时器：确保即便显卡初始化偏慢也能立刻呈现品牌开屏
   fallbackShowTimer = setTimeout(() => {
     fallbackShowTimer = null
-    presentWindowSmoothly()
-  }, 800)
+    presentWindowNow()
+  }, 450)
 
   mainWindow.on('show', () => {
     forceWindowRepaint(mainWindow)
@@ -894,6 +865,82 @@ async function createApp() {
 
     ipcMain.on('open-external', (_ev, url) => {
       if (typeof url === 'string' && /^https?:\/\//i.test(url)) shell.openExternal(url)
+    })
+
+    // 系统级加密凭据存储（Windows DPAPI / safeStorage），用于跨设备 WebDAV 同步安全记住应用密码
+    const getSecretsFilePath = () => path.join(app.getPath('userData'), 'sync-secrets.json')
+    const readSecretsMap = () => {
+      try {
+        const fp = getSecretsFilePath()
+        if (!fs.existsSync(fp)) return {}
+        const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'))
+        return parsed && typeof parsed === 'object' ? parsed : {}
+      } catch {
+        return {}
+      }
+    }
+    const writeSecretsMap = (map) => {
+      const fp = getSecretsFilePath()
+      fs.mkdirSync(path.dirname(fp), { recursive: true })
+      fs.writeFileSync(fp, JSON.stringify(map, null, 2), 'utf8')
+    }
+
+    ipcMain.handle('secure-secret-save', (_ev, { key, value }) => {
+      try {
+        const k = String(key || '').trim()
+        const v = String(value || '')
+        if (!k) return false
+        const map = readSecretsMap()
+        if (!v) {
+          delete map[k]
+        } else if (safeStorage.isEncryptionAvailable()) {
+          map[k] = { enc: 'dpapi', data: safeStorage.encryptString(v).toString('base64') }
+        } else {
+          map[k] = { enc: 'b64', data: Buffer.from(v, 'utf8').toString('base64') }
+        }
+        writeSecretsMap(map)
+        return true
+      } catch (err) {
+        logDesktopError('secure-secret-save', err)
+        return false
+      }
+    })
+
+    ipcMain.handle('secure-secret-load', (_ev, key) => {
+      try {
+        const k = String(key || '').trim()
+        if (!k) return ''
+        const map = readSecretsMap()
+        const entry = map[k]
+        if (!entry || typeof entry.data !== 'string') return ''
+        if (entry.enc === 'dpapi') {
+          if (!safeStorage.isEncryptionAvailable()) return ''
+          return safeStorage.decryptString(Buffer.from(entry.data, 'base64'))
+        }
+        if (entry.enc === 'b64') {
+          return Buffer.from(entry.data, 'base64').toString('utf8')
+        }
+        return ''
+      } catch (err) {
+        logDesktopError('secure-secret-load', err)
+        return ''
+      }
+    })
+
+    ipcMain.handle('secure-secret-delete', (_ev, key) => {
+      try {
+        const k = String(key || '').trim()
+        if (!k) return false
+        const map = readSecretsMap()
+        if (k in map) {
+          delete map[k]
+          writeSecretsMap(map)
+        }
+        return true
+      } catch (err) {
+        logDesktopError('secure-secret-delete', err)
+        return false
+      }
     })
   }
 

@@ -10,10 +10,12 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
+  NotebookPen,
   PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
+  RefreshCw,
   Send,
   Settings2,
   Sparkles,
@@ -22,7 +24,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import type { AiConversation, AiMessage, AiSettings } from '../types'
+import type { AiConversation, AiMessage, AiSettings, HighlightItem } from '../types'
 import { streamAiChat, type ChatTurn } from '../services/aiService'
 import { notifyToast, registerBackHandler, triggerHaptic } from '../services/platform'
 import { tx, useUiLang } from '../services/i18n'
@@ -36,6 +38,14 @@ export interface AiReadingContext {
   selectedText?: string
 }
 
+export interface AiSaveNoteMeta {
+  userQuestion?: string
+  bookId?: string
+  bookTitle?: string
+  chapterTitle?: string
+  convTitle?: string
+}
+
 interface AiAssistantPanelProps {
   variant: 'page' | 'drawer' | 'split'
   aiSettings: AiSettings
@@ -45,7 +55,8 @@ interface AiAssistantPanelProps {
   onClearQuote?: () => void
   onOpenAiSettings: () => void
   onOpenTranslationSettings?: () => void
-  onSaveAsNote?: (content: string, quoteText?: string) => void
+  notes?: HighlightItem[]
+  onSaveAsNote?: (content: string, quoteText?: string, meta?: AiSaveNoteMeta) => void
   onClose?: () => void
 }
 
@@ -56,12 +67,52 @@ const QUICK_PROMPTS_WITH_QUOTE = [
   { label: '批判追问', prompt: '请对这段论述提出 2-3 个有深度的批判性思考问题，并指出可对照阅读的哲学家观点。' },
 ]
 
-const QUICK_PROMPTS_GENERAL = [
+interface PromptSuggestionItem {
+  label: string
+  prompt: string
+}
+
+const PROMPT_SUGGESTIONS_POOL: PromptSuggestionItem[] = [
   { label: '康德先验哲学', prompt: '请用通俗且严谨的方式梳理康德《纯粹理性批判》中“先验感性论”与“先验逻辑”的核心区别。' },
   { label: '黑格尔扬弃', prompt: '黑格尔哲学中的“扬弃（Aufhebung）”包含哪三重含义？请结合辩证法举例说明。' },
   { label: '海德格尔此在', prompt: '如何理解海德格尔《存在与时间》中的“此在（Dasein）”与“在世界之中存在”？' },
   { label: '马克思异化劳动', prompt: '请梳理马克思《1844年经济学哲学手稿》中异化劳动的四重规定。' },
+  { label: '柏拉图洞穴寓言', prompt: '柏拉图《理想国》中的“洞穴寓言”如何分层展现认识论与存在论的对应关系？' },
+  { label: '亚里士多德四因说', prompt: '请用具体例子拆解亚里士多德的质料因、形式因、动力因与目的因，以及它与近代科学因果观的差异。' },
+  { label: '笛卡尔我思故我在', prompt: '笛卡尔为何要通过“普遍怀疑”才能抵达“我思故我在”？它如何奠基了近代主体哲学？' },
+  { label: '斯宾诺莎实体与样式', prompt: '如何理解斯宾诺莎《伦理学》中“神即自然”、实体、属性与样式三者的逻辑关系？' },
+  { label: '休谟因果怀疑论', prompt: '休谟如何通过“习惯联想”质疑因果必然性？这又为何把康德从“独断论的迷梦”中惊醒？' },
+  { label: '康德绝对命令', prompt: '康德实践哲学中的“绝对命令”有哪几种经典表述？它与功利主义道德观的根本分歧在哪？' },
+  { label: '黑格尔主奴辩证法', prompt: '请解析黑格尔《精神现象学》中“主奴辩证法”如何通过劳动与承认发生反转。' },
+  { label: '谢林自由本质', prompt: '谢林《关于人类自由之本质的哲学探究》为何把恶的可能性视为人类自由的核心考验？' },
+  { label: '费希特自我设定', prompt: '费希特《全部知识学的基础》中“自我设定自身”与“自我设定非我”究竟在解决什么哲学难题？' },
+  { label: '尼采权力意志', prompt: '尼采所说的“权力意志”与“永恒轮回”是否意味着强权崇拜？请澄清其生命哲学原意。' },
+  { label: '胡塞尔现象学还原', prompt: '胡塞尔的“悬搁（Epoché）”与“先验还原”分别做什么？为何说意识总是“关于某物的意识”？' },
+  { label: '萨特存在先于本质', prompt: '萨特提出“存在先于本质”与“人注定是自由的”，为什么自由反而会带来焦虑与自欺？' },
+  { label: '阿尔都塞意识形态询唤', prompt: '请解释阿尔都塞“意识形态国家机器”与“询唤（Interpellation）”如何把个体塑造成主体。' },
+  { label: '阿多诺否定的辩证法', prompt: '阿多诺为何批判黑格尔式的同一性哲学，并强调“非同一性”在《否定的辩证法》中的核心地位？' },
+  { label: '福柯知识型与规训权力', prompt: '福柯如何将权力从“压制性的法律”重新理解为“生产性的规训与微观机制”？' },
+  { label: '拉康三界秩序', prompt: '请简明区分拉康精神分析中的“想象界、象征界与实在界”，以及“镜像阶段”的意义。' },
+  { label: '德里达延异与解构', prompt: '德里达造词“延异（Différance）”如何同时指向空间差异与时间延迟，并瓦解逻各斯中心主义？' },
+  { label: '齐泽克意识形态犬儒', prompt: '齐泽克为何说当代意识形态不是“他们不知道自己在做什么”，而是“他们很清楚，但依然照做”？' },
+  { label: '维特根斯坦语言游戏', prompt: '前期《逻辑哲学论》的图像论与后期《哲学研究》的“语言游戏”“家族相似”之间发生了什么转向？' },
+  { label: '庄子齐物与逍遥', prompt: '《庄子·齐物论》中的“物化”与“吾丧我”如何超越主客二元对立，通向精神的逍遥？' },
 ]
+
+const SHOW_SUGGESTIONS_KEY = 'lumen_ai_show_suggestions_v1'
+
+function pickRandomSuggestions(excludeLabels: string[] = [], count = 4): PromptSuggestionItem[] {
+  const excluded = new Set(excludeLabels)
+  const fresh = PROMPT_SUGGESTIONS_POOL.filter((item) => !excluded.has(item.label))
+  const source = fresh.length >= count ? [...fresh] : [...PROMPT_SUGGESTIONS_POOL]
+  for (let i = source.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    const tmp = source[i]
+    source[i] = source[j]
+    source[j] = tmp
+  }
+  return source.slice(0, count)
+}
 
 /** 轻量安全的 Markdown 段落渲染（粗体、斜体、行内代码、标题、列表、引用、代码块） */
 function renderSimpleMarkdown(md: string): string {
@@ -159,6 +210,7 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   onClearQuote,
   onOpenAiSettings,
   onOpenTranslationSettings,
+  notes = [],
   onSaveAsNote,
   onClose,
 }) => {
@@ -167,7 +219,105 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
   const [input, setInput] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [savedNoteId, setSavedNoteId] = useState<string | null>(null)
   const [showHistoryMobile, setShowHistoryMobile] = useState(false)
+  // 提问灵感：默认折叠为轻盈「显示提问灵感」入口（可展开、一键随机切换、一键关闭）
+  const [showSuggestions, setShowSuggestions] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SHOW_SUGGESTIONS_KEY) === '1'
+    } catch {
+      return false
+    }
+  })
+  const [suggestions, setSuggestions] = useState<PromptSuggestionItem[]>(() =>
+    PROMPT_SUGGESTIONS_POOL.slice(0, 4)
+  )
+  // 笔记选中录入（把笔记加入提问）
+  const [showNotePicker, setShowNotePicker] = useState(false)
+  const [selectedNoteIds, setSelectedNoteIds] = useState<string[]>([])
+
+  const groupedNotes = useMemo(() => {
+    const byEntry = new Map<string, { primary: HighlightItem; passages: HighlightItem[] }>()
+    for (const h of notes) {
+      const key = h.groupId || h.id
+      const existing = byEntry.get(key)
+      if (existing) {
+        existing.passages.push(h)
+        if (h.note?.trim()) existing.primary = h
+      } else {
+        byEntry.set(key, { primary: h, passages: [h] })
+      }
+    }
+    const ordered = Array.from(byEntry.entries())
+      .filter(([, item]) => Boolean(item.primary.note?.trim() || item.primary.text?.trim()))
+      .sort(([, a], [, b]) => b.primary.createdAt - a.primary.createdAt)
+
+    const byBook = new Map<
+      string,
+      { id: string; title: string; entries: Array<{ id: string; note: HighlightItem; text: string }> }
+    >()
+    for (const [id, { primary, passages }] of ordered) {
+      let group = byBook.get(primary.bookId)
+      if (!group) {
+        group = { id: primary.bookId, title: primary.bookTitle || '未命名典籍', entries: [] }
+        byBook.set(primary.bookId, group)
+      }
+      const joinedText = [...passages]
+        .sort((a, b) => a.blockIndex - b.blockIndex)
+        .map((p) => p.text)
+        .join(' ')
+      group.entries.push({ id, note: primary, text: joinedText })
+    }
+    return Array.from(byBook.values())
+  }, [notes])
+
+  const handleToggleSuggestions = (nextOpen: boolean) => {
+    triggerHaptic()
+    setShowSuggestions(nextOpen)
+    try {
+      if (nextOpen) localStorage.setItem(SHOW_SUGGESTIONS_KEY, '1')
+      else localStorage.removeItem(SHOW_SUGGESTIONS_KEY)
+    } catch {}
+  }
+
+  const handleShuffleSuggestions = () => {
+    triggerHaptic()
+    setSuggestions((prev) => pickRandomSuggestions(prev.map((p) => p.label), 4))
+  }
+
+  const handleInsertSelectedNotes = () => {
+    if (selectedNoteIds.length === 0) return
+    triggerHaptic()
+    const picked: Array<{ title: string; chapter: string; text: string; note: string }> = []
+    for (const grp of groupedNotes) {
+      for (const entry of grp.entries) {
+        if (selectedNoteIds.includes(entry.id)) {
+          picked.push({
+            title: grp.title,
+            chapter: entry.note.chapterTitle,
+            text: entry.text.trim(),
+            note: entry.note.note.trim(),
+          })
+        }
+      }
+    }
+    if (picked.length === 0) return
+    const formatted = picked
+      .map((item) => {
+        const header = `【笔记摘录 · 《${item.title}》${item.chapter ? ` · ${item.chapter}` : ''}】`
+        const parts = [header]
+        if (item.text) parts.push(`原文：「${item.text}」`)
+        if (item.note) parts.push(`批注：${item.note}`)
+        return parts.join('\n')
+      })
+      .join('\n\n')
+    setInput((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${formatted}\n` : `${formatted}\n`))
+    setSelectedNoteIds([])
+    setShowNotePicker(false)
+    window.setTimeout(() => {
+      inputRef.current?.focus()
+    }, 30)
+  }
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('lumen_ai_sidebar_open')
@@ -209,6 +359,22 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
       return true
     })
   }, [showHistoryMobile])
+
+  useEffect(() => {
+    if (!showNotePicker) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowNotePicker(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    const unregBack = registerBackHandler(96, () => {
+      setShowNotePicker(false)
+      return true
+    })
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      unregBack()
+    }
+  }, [showNotePicker])
 
   useEffect(() => {
     if (!isSidePanel || !onClose) return
@@ -315,13 +481,14 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
     listEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [messages.length, streaming])
 
-  // 输入框自动向上增高（基础高度更饱满；换行至多行时平滑增高，达到上限后切换为内部滚动，绝不无限撑高）
+  // 输入栏随换行/自动折行平滑逐行增高（并严格做好高度上限与限宽，超限后内部滚动）
   useLayoutEffect(() => {
     const el = inputRef.current
     if (!el) return
-    el.style.height = 'auto'
-    const minH = variant === 'drawer' ? 42 : 48
-    const maxH = variant === 'drawer' ? 144 : 188
+    el.style.height = '0px'
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth < 768
+    const minH = variant === 'drawer' || isNarrow ? 40 : 44
+    const maxH = variant === 'drawer' ? 136 : isNarrow ? 148 : 188
     const nextH = Math.min(maxH, Math.max(minH, el.scrollHeight))
     el.style.height = `${nextH}px`
     el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden'
@@ -901,29 +1068,80 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                     : '在阅读器划词点击「AI」即可带入原文提问，也可以直接在此探讨任意哲学命题。'}
                 </p>
               </div>
-              {!readingContext?.selectedText && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full text-left pt-1">
-                  {QUICK_PROMPTS_GENERAL.map((q) => (
-                    <button
-                      key={q.label}
-                      onClick={() => handleSend(q.prompt)}
-                      className="p-3.5 rounded-xl border text-xs transition-all hover:opacity-90 hover:translate-y-[-1px] active:scale-[0.99]"
-                      style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
+              {!readingContext?.selectedText &&
+                (showSuggestions ? (
+                  <section
+                    aria-label={tx(uiLang, '提问灵感', 'Question ideas')}
+                    className="w-full rounded-2xl border px-3 pb-2 text-left animate-float-in"
+                    style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
+                  >
+                    <header
+                      className="flex items-center gap-1 border-b py-1"
+                      style={{ borderColor: 'var(--border)' }}
                     >
-                      <div className="font-semibold mb-1" style={{ color: 'var(--accent)' }}>
-                        {q.label}
-                      </div>
-                      <div className="text-[11px] line-clamp-2 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                        {q.prompt}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
+                      <h4 className="mr-auto pl-1 text-xs font-semibold">
+                        {tx(uiLang, '提问灵感', 'Question ideas')}
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={handleShuffleSuggestions}
+                        className="w-9 h-9 rounded-lg flex items-center justify-center active:scale-90 transition-transform hover:opacity-80"
+                        style={{ color: 'var(--accent)' }}
+                        aria-label={tx(uiLang, '随机切换提问灵感', 'Shuffle question ideas')}
+                        title={tx(uiLang, '换一批灵感', 'Shuffle ideas')}
+                      >
+                        <RefreshCw className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSuggestions(false)}
+                        className="w-9 h-9 rounded-lg flex items-center justify-center active:scale-90 transition-transform hover:opacity-80"
+                        style={{ color: 'var(--text-secondary)' }}
+                        aria-label={tx(uiLang, '关闭提问灵感', 'Hide question ideas')}
+                        title={tx(uiLang, '收起', 'Close')}
+                      >
+                        <X className="w-[17px] h-[17px]" />
+                      </button>
+                    </header>
+                    <div className="grid grid-cols-1 gap-x-2 sm:grid-cols-2 pt-0.5">
+                      {suggestions.map((q) => (
+                        <button
+                          key={q.label}
+                          type="button"
+                          onClick={() => handleSend(q.prompt)}
+                          className="rounded-xl px-2 py-2.5 text-left text-xs transition-colors hover:bg-black/5 dark:hover:bg-white/5 active:scale-[0.99]"
+                        >
+                          <span className="mb-0.5 block font-semibold" style={{ color: 'var(--accent)' }}>
+                            {q.label}
+                          </span>
+                          <span
+                            className="line-clamp-2 text-[11px] leading-relaxed"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            {q.prompt}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSuggestions(true)}
+                    className="rounded-xl px-4 py-2 text-xs font-medium transition-opacity hover:opacity-100 active:scale-95"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    {tx(uiLang, '显示提问灵感', 'Show suggestions')}
+                  </button>
+                ))}
             </div>
           ) : (
-            messages.map((msg) => {
+            messages.map((msg, msgIdx) => {
               const isUser = msg.role === 'user'
+              const prevUserQuestion =
+                !isUser && msgIdx > 0 && messages[msgIdx - 1]?.role === 'user'
+                  ? messages[msgIdx - 1].content
+                  : undefined
               return (
                 <div key={msg.id} className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
                   <div
@@ -965,10 +1183,10 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                   </div>
 
                   {!isUser && msg.content && (
-                    <div className="flex items-center gap-2 mt-1 px-1">
+                    <div className="flex items-center gap-3 mt-1.5 px-1">
                       <button
                         onClick={() => handleCopy(msg.id, msg.content)}
-                        className="text-[11px] flex items-center gap-1 opacity-65 hover:opacity-100"
+                        className="text-[11px] flex items-center gap-1 opacity-70 hover:opacity-100 active:scale-95 transition-all"
                         style={{ color: 'var(--text-secondary)' }}
                       >
                         {copiedId === msg.id ? (
@@ -976,17 +1194,38 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                         ) : (
                           <Copy className="w-3 h-3" />
                         )}
-                        <span>复制</span>
+                        <span>{tx(uiLang, '复制', 'Copy')}</span>
                       </button>
 
                       {onSaveAsNote && (
                         <button
-                          onClick={() => onSaveAsNote(msg.content, msg.quoteText || readingContext?.selectedText)}
-                          className="text-[11px] flex items-center gap-1 opacity-80 hover:opacity-100 font-medium"
-                          style={{ color: 'var(--accent)' }}
+                          onClick={() => {
+                            triggerHaptic()
+                            onSaveAsNote(msg.content, msg.quoteText || readingContext?.selectedText, {
+                              userQuestion: prevUserQuestion,
+                              bookId: readingContext?.bookId || activeConv?.bookId,
+                              bookTitle: readingContext?.bookTitle || activeConv?.bookTitle,
+                              chapterTitle: readingContext?.chapterTitle || activeConv?.chapterTitle,
+                              convTitle: activeConv?.title,
+                            })
+                            setSavedNoteId(msg.id)
+                            window.setTimeout(() => {
+                              setSavedNoteId((cur) => (cur === msg.id ? null : cur))
+                            }, 1800)
+                          }}
+                          className="text-[11px] flex items-center gap-1 opacity-85 hover:opacity-100 font-medium active:scale-95 transition-all"
+                          style={{ color: savedNoteId === msg.id ? '#10b981' : 'var(--accent)' }}
                         >
-                          <BookmarkPlus className="w-3 h-3" />
-                          <span>存入批注</span>
+                          {savedNoteId === msg.id ? (
+                            <Check className="w-3 h-3 text-emerald-500" />
+                          ) : (
+                            <BookmarkPlus className="w-3 h-3" />
+                          )}
+                          <span>
+                            {savedNoteId === msg.id
+                              ? tx(uiLang, '已加入笔记', 'Saved')
+                              : tx(uiLang, '加入笔记批注', 'Save to Notes')}
+                          </span>
                         </button>
                       )}
                     </div>
@@ -999,16 +1238,127 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
           </div>
         </div>
 
-        {/* 底部输入栏（全端基础宽厚更舒展，多行自动向上平滑增高至约 6-7 行封顶并启用内部滚动） */}
+        {/* 底部输入栏（随换行/自动折行平滑增高，同时做好最大高度与最大宽度上限，超限自动滚动） */}
         <div
           className={`px-3 md:px-5 pt-2.5 shrink-0 ${
             isSidePanel ? 'border-t safe-bottom pb-3' : 'pb-3.5 md:pb-5'
           }`}
           style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
         >
-          <div className={variant === 'page' ? 'max-w-4xl xl:max-w-5xl mx-auto w-full' : 'w-full'}>
+          <div className={variant === 'page' ? 'max-w-3xl mx-auto w-full' : 'w-full'}>
+            {/* 笔记选中录入面板（把笔记加入提问） */}
+            {showNotePicker && (
+              <section
+                aria-label={tx(uiLang, '选择笔记', 'Select notes')}
+                className="mb-2.5 rounded-2xl border p-3.5 shadow-lg animate-float-in"
+                style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-strong)' }}
+              >
+                <div className="flex items-center justify-between gap-2 pb-1.5">
+                  <h3 className="text-sm font-semibold">
+                    {tx(uiLang, '把笔记加入提问', 'Add notes to prompt')}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic()
+                      setShowNotePicker(false)
+                    }}
+                    aria-label={tx(uiLang, '关闭笔记列表', 'Close notes list')}
+                    className="w-8 h-8 -mr-1 rounded-lg flex items-center justify-center active:scale-90 transition-transform"
+                    style={{ color: 'var(--text-secondary)' }}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="max-h-[30vh] overflow-y-auto overscroll-contain space-y-2.5 pr-0.5">
+                  {groupedNotes.length === 0 ? (
+                    <p className="py-2 text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                      {tx(
+                        uiLang,
+                        '还没有批注。划选原文并添加批注后，就能在这里选用。',
+                        'No notes yet. Highlight passages and add notes in the reader to pick them here.'
+                      )}
+                    </p>
+                  ) : (
+                    groupedNotes.map((grp) => (
+                      <details
+                        key={grp.id}
+                        open={grp.id === readingContext?.bookId || groupedNotes.length === 1 ? true : undefined}
+                        className="group"
+                      >
+                        <summary className="py-1.5 text-xs font-semibold cursor-pointer select-none">
+                          {grp.title}（{grp.entries.length}）
+                        </summary>
+                        <div className="pl-1 space-y-1">
+                          {grp.entries.map(({ id, note, text }) => {
+                            const checked = selectedNoteIds.includes(id)
+                            return (
+                              <label
+                                key={id}
+                                className="flex items-start gap-2.5 py-1.5 px-2 rounded-xl text-xs cursor-pointer transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="mt-0.5 accent-[var(--accent)] shrink-0"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const isChecked = e.target.checked
+                                    setSelectedNoteIds((prev) =>
+                                      isChecked ? [...prev, id] : prev.filter((x) => x !== id)
+                                    )
+                                  }}
+                                />
+                                <span className="min-w-0 flex-1 space-y-0.5">
+                                  <strong className="block font-semibold truncate">{note.chapterTitle}</strong>
+                                  {note.note.trim() && (
+                                    <span className="block line-clamp-2 leading-relaxed">{note.note}</span>
+                                  )}
+                                  {text && (
+                                    <span
+                                      className="block line-clamp-1 text-[11px]"
+                                      style={{ color: 'var(--text-muted)' }}
+                                    >
+                                      {text}
+                                    </span>
+                                  )}
+                                </span>
+                              </label>
+                            )
+                          })}
+                        </div>
+                      </details>
+                    ))
+                  )}
+                </div>
+
+                <div className="pt-2.5 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={handleInsertSelectedNotes}
+                    disabled={selectedNoteIds.length === 0}
+                    className="px-3.5 py-2 rounded-xl text-xs font-medium text-white disabled:opacity-40 active:scale-95 transition-all"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                  >
+                    {tx(uiLang, '加入输入框', 'Insert into input')}
+                    {selectedNoteIds.length > 0 ? `（${selectedNoteIds.length}）` : ''}
+                  </button>
+                  {selectedNoteIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedNoteIds([])}
+                      className="text-[11px] px-2 py-1 rounded-lg opacity-75 hover:opacity-100"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {tx(uiLang, '清空已选', 'Clear')}
+                    </button>
+                  )}
+                </div>
+              </section>
+            )}
+
             <div
-              className="flex items-end gap-2.5 p-2 pl-3.5 rounded-2xl border shadow-sm transition-shadow focus-within:ring-2"
+              className="flex items-end gap-1.5 p-2 pl-3.5 rounded-2xl border shadow-sm transition-shadow focus-within:ring-2 w-full min-w-0"
               style={
                 {
                   backgroundColor: 'var(--bg-card)',
@@ -1023,7 +1373,8 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  const isMobileScreen = typeof window !== 'undefined' && window.innerWidth < 768
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !isMobileScreen) {
                     e.preventDefault()
                     handleSend()
                   }
@@ -1033,13 +1384,38 @@ export const AiAssistantPanel: React.FC<AiAssistantPanelProps> = ({
                     ? tx(uiLang, '针对选中内容继续追问…', 'Ask a follow-up on the selected passage…')
                     : tx(uiLang, '输入你的哲学问题或阅读疑惑…', 'Ask a philosophical question or paste a passage…')
                 }
-                className="flex-1 bg-transparent outline-none text-[13.5px] leading-[1.6] resize-none px-1 py-1.5"
+                className="flex-1 min-w-0 bg-transparent outline-none text-[13.5px] leading-[1.58] resize-none px-1 py-1.5 overflow-x-hidden break-words transition-[height] duration-100"
                 style={{
                   color: 'var(--text)',
-                  minHeight: variant === 'drawer' ? '42px' : '48px',
-                  maxHeight: variant === 'drawer' ? '144px' : '188px',
+                  minHeight: variant === 'drawer' ? '40px' : '40px',
+                  maxHeight: variant === 'drawer' ? '136px' : '188px',
                 }}
               />
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic()
+                  setShowNotePicker((v) => !v)
+                }}
+                aria-pressed={showNotePicker}
+                title={tx(uiLang, '把笔记加入提问', 'Add notes to prompt')}
+                aria-label={tx(uiLang, '选择笔记', 'Select notes')}
+                className="relative w-10 h-10 mb-0.5 rounded-xl flex items-center justify-center shrink-0 active:scale-90 transition-all"
+                style={{
+                  color: 'var(--accent)',
+                  backgroundColor: showNotePicker ? 'var(--accent-soft)' : 'transparent',
+                }}
+              >
+                <NotebookPen className="w-[18px] h-[18px]" />
+                {selectedNoteIds.length > 0 && (
+                  <span
+                    className="absolute top-1 right-1 min-w-[14px] h-[14px] px-0.5 rounded-full text-[9px] font-bold text-white flex items-center justify-center"
+                    style={{ backgroundColor: 'var(--accent)' }}
+                  >
+                    {selectedNoteIds.length}
+                  </span>
+                )}
+              </button>
               {streaming ? (
                 <button
                   onClick={handleStop}

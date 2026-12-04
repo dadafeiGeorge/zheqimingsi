@@ -37,4 +37,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('save-image-data-url', { dataUrl, defaultName }),
   importLocalFile: () => ipcRenderer.invoke('import-local-file'),
   openExternal: (url) => ipcRenderer.send('open-external', url),
+  saveSecret: (key, value) => ipcRenderer.invoke('secure-secret-save', { key, value }),
+  loadSecret: (key) => ipcRenderer.invoke('secure-secret-load', key),
+  deleteSecret: (key) => ipcRenderer.invoke('secure-secret-delete', key),
 })

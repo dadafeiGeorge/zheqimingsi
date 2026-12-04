@@ -5,6 +5,8 @@ import {
   Bookmark,
   ChevronRight,
   Clock,
+  CloudDownload,
+  CloudUpload,
   Download,
   HardDriveDownload,
   HardDriveUpload,
@@ -28,6 +30,7 @@ import { QuoteCardModal } from './QuoteCardModal'
 import { exportTextFile, notifyToast, registerBackHandler, triggerHaptic } from '../services/platform'
 import { exportFullBackupJson, importFullBackupJson, loadAllRadioBookProgress } from '../services/storage'
 import { tx, useUiLang } from '../services/i18n'
+import { APP_VERSION_FULL } from '../version'
 
 type NotesDetailView = null | 'readTime' | 'listenTime' | 'booksOpened' | 'highlights' | 'weeklyTrend'
 
@@ -54,6 +57,10 @@ interface NotesHubViewProps {
   onJumpTo: (bookId: string, chapterIndex: number, blockIndex: number) => void
   onPlayBookRadio: (bookId: string, chapterIndex?: number) => void
   onDataImported: () => void
+  cloudBackupEnabled?: boolean
+  onCloudBackupUpload?: (json: string) => Promise<{ fileName: string; sizeBytes: number }>
+  onCloudBackupRestore?: () => Promise<string>
+  onCloudNotesUpload?: (md: string) => Promise<{ fileName: string }>
 }
 
 export const NotesHubView: React.FC<NotesHubViewProps> = ({
@@ -68,8 +75,13 @@ export const NotesHubView: React.FC<NotesHubViewProps> = ({
   onJumpTo,
   onPlayBookRadio,
   onDataImported,
+  cloudBackupEnabled = false,
+  onCloudBackupUpload,
+  onCloudBackupRestore,
+  onCloudNotesUpload,
 }) => {
   const [uiLang] = useUiLang()
+  const [cloudAction, setCloudAction] = useState<'idle' | 'backup' | 'restore' | 'notes'>('idle')
   const [subTab, setSubTab] = useState<'highlights' | 'bookmarks'>('highlights')
   const [detailView, setDetailView] = useState<NotesDetailView>(null)
   const [trendRange, setTrendRange] = useState<7 | 14>(7)
@@ -202,7 +214,7 @@ export const NotesHubView: React.FC<NotesHubViewProps> = ({
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
   }, [stats.totalListenSeconds, detailView])
 
-  const handleExportMarkdown = async () => {
+  const buildMarkdownContent = () => {
     const lines: string[] = [
       '# 哲启明思阅读笔记与金句摘录',
       '',
@@ -215,13 +227,62 @@ export const NotesHubView: React.FC<NotesHubViewProps> = ({
       if (h.note) lines.push(`- **批注**：${h.note}`)
       lines.push('')
     }
-    const md = lines.join('\n')
+    return lines.join('\n')
+  }
+
+  const handleExportMarkdown = async () => {
+    const md = buildMarkdownContent()
     const fileName = `哲启明思哲学笔记_${new Date().toISOString().slice(0, 10)}.md`
     const res = await exportTextFile(md, fileName, 'text/markdown;charset=utf-8')
     if (res.ok) {
       notifyToast(res.path ? `已保存笔记至 ${res.path}` : '已导出 Markdown 笔记文件')
     } else if (!res.cancelled) {
       notifyToast(`导出笔记失败：${res.error || '请检查存储空间'}`)
+    }
+  }
+
+  const handleCloudUploadNotes = async () => {
+    if (!onCloudNotesUpload || displayHighlights.length === 0) return
+    triggerHaptic()
+    setCloudAction('notes')
+    try {
+      const res = await onCloudNotesUpload(buildMarkdownContent())
+      notifyToast(`已同步笔记至 WebDAV（${res.fileName}）`)
+    } catch (err: any) {
+      notifyToast(err?.message || '上传笔记至 WebDAV 失败')
+    } finally {
+      setCloudAction('idle')
+    }
+  }
+
+  const handleCloudBackup = async () => {
+    if (!onCloudBackupUpload) return
+    triggerHaptic()
+    setCloudAction('backup')
+    try {
+      const json = exportFullBackupJson({ includeSecrets: false })
+      const res = await onCloudBackupUpload(json)
+      notifyToast(`已上传全量档案至 WebDAV（${res.fileName}，不含敏感密钥）`)
+    } catch (err: any) {
+      notifyToast(err?.message || '上传云端备份失败')
+    } finally {
+      setCloudAction('idle')
+    }
+  }
+
+  const handleCloudRestore = async () => {
+    if (!onCloudBackupRestore) return
+    triggerHaptic()
+    setCloudAction('restore')
+    try {
+      const raw = await onCloudBackupRestore()
+      const res = importFullBackupJson(raw)
+      onDataImported()
+      notifyToast(`已从 WebDAV 合并恢复：${res.highlights} 条批注、${res.bookmarks} 个书签、${res.booksProgress} 册进度`)
+    } catch (err: any) {
+      notifyToast(err?.message || '从 WebDAV 恢复失败')
+    } finally {
+      setCloudAction('idle')
     }
   }
 
@@ -265,7 +326,7 @@ export const NotesHubView: React.FC<NotesHubViewProps> = ({
   ) => (
     <div className="h-full flex flex-col overflow-hidden animate-backdrop-in">
       <header
-        className="shrink-0 px-3.5 md:px-8 py-2.5 border-b"
+        className="shrink-0 px-3.5 md:px-8 pt-[calc(0.625rem+env(safe-area-inset-top,0px))] pb-2.5 border-b"
         style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
       >
         <div className="max-w-4xl mx-auto flex items-center justify-between gap-2">
@@ -311,7 +372,7 @@ export const NotesHubView: React.FC<NotesHubViewProps> = ({
       </p>
       {h.note && (
         <div
-          className="text-xs px-3 py-2 rounded-lg"
+          className="text-xs px-3 py-2 rounded-lg whitespace-pre-wrap leading-relaxed"
           style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
         >
           📝 {h.note}
@@ -321,13 +382,19 @@ export const NotesHubView: React.FC<NotesHubViewProps> = ({
         className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t text-xs"
         style={{ borderColor: 'var(--border)' }}
       >
-        <button
-          onClick={() => onJumpTo(h.bookId, h.chapterIndex, h.blockIndex)}
-          className="font-serif hover:underline text-left"
-          style={{ color: 'var(--accent)' }}
-        >
-          《{h.bookTitle}》 · {h.chapterTitle}
-        </button>
+        {h.bookId === 'ai_philosophy_notes' ? (
+          <span className="font-serif text-left" style={{ color: 'var(--accent)' }}>
+            ✨ {h.bookTitle} · {h.chapterTitle}
+          </span>
+        ) : (
+          <button
+            onClick={() => onJumpTo(h.bookId, h.chapterIndex, h.blockIndex)}
+            className="font-serif hover:underline text-left"
+            style={{ color: 'var(--accent)' }}
+          >
+            《{h.bookTitle}》 · {h.chapterTitle}
+          </button>
+        )}
         <div className="flex items-center gap-2">
           <button
             onClick={() => setQuoteItem(h)}
@@ -920,7 +987,7 @@ export const NotesHubView: React.FC<NotesHubViewProps> = ({
 
   /* ==================== 主视图：思想笔记与书房足迹 ==================== */
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto overscroll-contain px-3.5 md:px-8 pt-3 md:pt-5 pb-28 md:pb-36">
+    <div ref={scrollRef} className="h-full overflow-y-auto overscroll-contain px-3.5 md:px-8 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] md:pt-5 pb-28 md:pb-36">
       <div className="max-w-5xl mx-auto space-y-4 md:space-y-6">
         {/* 标题与导出/跨端备份恢复 */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 sm:gap-3">
@@ -972,6 +1039,50 @@ export const NotesHubView: React.FC<NotesHubViewProps> = ({
             />
           </div>
         </div>
+
+        {/* WebDAV 已启用时在笔记页提供云端快捷操作条 */}
+        {cloudBackupEnabled && onCloudBackupUpload && onCloudBackupRestore && onCloudNotesUpload && (
+          <div
+            className="rounded-2xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+            style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border)' }}
+          >
+            <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+              {tx(uiLang, 'WebDAV 云端档案快捷操作', 'WebDAV Cloud Shortcuts')}
+            </span>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                disabled={cloudAction !== 'idle' || displayHighlights.length === 0}
+                onClick={() => void handleCloudUploadNotes()}
+                className="px-2.5 py-1 rounded-xl border text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-45 active:scale-95"
+                style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)' }}
+              >
+                <CloudUpload className="w-3.5 h-3.5" />
+                <span>{cloudAction === 'notes' ? tx(uiLang, '上传中…', 'Uploading…') : tx(uiLang, '笔记存云端', 'Notes to Cloud')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={cloudAction !== 'idle'}
+                onClick={() => void handleCloudBackup()}
+                className="px-2.5 py-1 rounded-xl border text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-45 active:scale-95"
+                style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)', color: 'var(--accent)' }}
+              >
+                <CloudUpload className="w-3.5 h-3.5" />
+                <span>{cloudAction === 'backup' ? tx(uiLang, '备份中…', 'Backing up…') : tx(uiLang, '备份到云端', 'Cloud Backup')}</span>
+              </button>
+              <button
+                type="button"
+                disabled={cloudAction !== 'idle'}
+                onClick={() => void handleCloudRestore()}
+                className="px-2.5 py-1 rounded-xl border text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-45 active:scale-95"
+                style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border-strong)' }}
+              >
+                <CloudDownload className="w-3.5 h-3.5" />
+                <span>{cloudAction === 'restore' ? tx(uiLang, '恢复中…', 'Restoring…') : tx(uiLang, '从云端恢复', 'Cloud Restore')}</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* 4 个可点击统计卡片 */}
         <section className="grid grid-cols-2 md:grid-cols-4 gap-2.5 md:gap-3">
@@ -1159,7 +1270,7 @@ export const NotesHubView: React.FC<NotesHubViewProps> = ({
           className="pt-4 pb-2 text-center text-[11px] font-mono tracking-wider opacity-60"
           style={{ color: 'var(--text-muted)' }}
         >
-          哲启明思 · PHILO FM · v1.3 (2026.11.29)
+          哲启明思 · PHILO FM · {APP_VERSION_FULL}
         </footer>
       </div>
 

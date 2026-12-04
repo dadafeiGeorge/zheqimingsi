@@ -15,6 +15,7 @@ import {
 import type { AppTab, ThemeId } from '../types'
 import { APP_THEMES, getPlatform, registerBackHandler, triggerHaptic } from '../services/platform'
 import { tx, useUiLang } from '../services/i18n'
+import { APP_VERSION_FULL, APP_VERSION_LABEL } from '../version'
 
 interface TitleBarProps {
   activeTab: AppTab
@@ -115,7 +116,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         {/* 品牌徽标 */}
         <div
           className="flex items-center gap-2.5 titlebar-no-drag"
-          title="哲启明思 v1.3.1 (2026.11.30)"
+          title={`哲启明思 ${APP_VERSION_FULL}`}
         >
           <div
             className="w-7 h-7 rounded-lg flex items-center justify-center font-serif font-bold text-sm shadow-sm border border-white/25"
@@ -139,7 +140,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 className="hidden lg:inline text-[10px] font-mono opacity-65"
                 style={{ color: 'var(--text-muted)' }}
               >
-                v1.3.1
+                {APP_VERSION_LABEL}
               </span>
             </div>
           </div>

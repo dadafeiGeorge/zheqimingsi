@@ -1,10 +1,12 @@
-export type ThemeId = 'paper' | 'sepia' | 'night' | 'sage'
+export type LightThemeId = 'paper' | 'sepia' | 'sage'
+export type ThemeId = LightThemeId | 'night'
 export type FontFamilyId = 'serif' | 'sans' | 'kai' | 'wenkai'
 export type ReadMode = 'scroll' | 'page'
 export type HighlightColor = 'sky' | 'rose' | 'emerald' | 'indigo' | 'amber'
 export type HighlightStyle = 'highlight' | 'underline'
 export type AmbientSoundId = 'none' | 'rain' | 'fireplace' | 'brown' | 'vinyl'
 export type AppTab = 'library' | 'reader' | 'radio' | 'ai' | 'notes' | 'settings'
+export type MobileNavTabId = AppTab
 
 export type TranslationEngineId =
   | 'bing_web'
@@ -101,6 +103,8 @@ export interface BookOverride {
   lang?: BookLang
   title?: string
   author?: string
+  /** 若设置为自定义阅读区 id（如 zone_xxx），本书仅归属该自定义区；空串 '' 表示显式清除归属回到中/英文大区 */
+  exclusiveZoneId?: string
 }
 
 export interface BookCatalogItem {
@@ -110,6 +114,8 @@ export interface BookCatalogItem {
   author: string
   category: string
   lang?: BookLang
+  /** 仅归属某个自定义阅读区 id（如 zone_xxx），设置后不会重复出现在中文/英文大区 */
+  exclusiveZoneId?: string
   bilingual?: 'sentence' | 'paragraph'
   station: 'classic' | 'german' | 'marxism' | 'phenomenology' | 'postmodern' | 'chinese' | 'reference'
   sourceFormat: string
@@ -124,6 +130,8 @@ export interface BookCatalogItem {
   excerpt: string
   firstBodyChapter?: number
   isCustom?: boolean
+  /** 基于规范化正文生成的跨端稳定内容标识（自导书为 custom:<sha256>） */
+  syncKey?: string
 }
 
 export interface ChapterMeta {
@@ -195,11 +203,20 @@ export interface SearchIndexItem {
   p: string
 }
 
+export interface ReadingAnchor {
+  edition: string
+  chapterIndex: number
+  blockIndex: number
+  quote: string
+}
+
 export interface ReadingProgress {
   bookId: string
   chapterIndex: number
   blockIndex: number
   scrollRatio: number
+  /** 段落级精准阅读锚点（旧版数据可能省略，打开后自动升级） */
+  anchor?: ReadingAnchor
   updatedAt: number
 }
 
@@ -219,6 +236,10 @@ export interface HighlightItem {
   color: HighlightColor
   style?: HighlightStyle
   createdAt: number
+  updatedAt?: number
+  syncAnchor?: ReadingAnchor
+  locationUnresolved?: boolean
+  syncOffsets?: { startOffset?: number; endOffset?: number }
 }
 
 export interface GlossaryEntry {
@@ -254,10 +275,17 @@ export interface BookmarkItem {
   blockIndex: number
   excerpt: string
   createdAt: number
+  updatedAt?: number
+  syncAnchor?: ReadingAnchor
+  locationUnresolved?: boolean
 }
 
 export interface ReaderSettings {
   theme: ThemeId
+  preferredLightTheme?: LightThemeId
+  followSystemTheme?: boolean
+  oledPureBlack?: boolean
+  mobileBottomTabs?: MobileNavTabId[]
   fontFamily: FontFamilyId
   fontSize: number
   lineHeight: number

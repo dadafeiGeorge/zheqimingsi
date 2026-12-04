@@ -1,10 +1,10 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 import { Loader2, Pause, Play, Radio, SkipForward, X } from 'lucide-react'
 import type { RadioState } from '../types'
-import { RADIO_STATIONS } from '../services/radioEngine'
+import { RADIO_STATIONS, radioEngine } from '../services/radioEngine'
 
 interface MiniRadioDockProps {
-  radio: RadioState
+  radio?: RadioState
   onTogglePlay: () => void
   onNext: () => void
   onOpenStudio: () => void
@@ -12,12 +12,22 @@ interface MiniRadioDockProps {
 }
 
 export const MiniRadioDock: React.FC<MiniRadioDockProps> = ({
-  radio,
+  radio: radioProp,
   onTogglePlay,
   onNext,
   onOpenStudio,
   onClose,
 }) => {
+  const [liveRadio, setLiveRadio] = useState<RadioState>(() => radioProp || radioEngine.getState())
+  useEffect(() => {
+    if (radioProp) {
+      setLiveRadio(radioProp)
+      return
+    }
+    setLiveRadio(radioEngine.getState())
+    return radioEngine.subscribe(setLiveRadio)
+  }, [radioProp])
+  const radio = radioProp || liveRadio
   const station = RADIO_STATIONS.find((s) => s.id === radio.stationId) || RADIO_STATIONS[0]
   const isPlaying = radio.status === 'playing'
   const isLoading = radio.status === 'loading'

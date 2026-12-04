@@ -90,6 +90,15 @@
   --shadow-float: 0 20px 56px rgba(0, 0, 0, 0.56);
 }
 
+[data-theme='night'][data-oled='true'] {
+  --bg: #000000;
+  --bg-elevated: #121318;
+  --bg-card: #0c0d10;
+  --bg-glass: rgba(0, 0, 0, 0.92);
+  --border: rgba(235, 226, 210, 0.11);
+  --border-strong: rgba(235, 226, 210, 0.22);
+}
+
 [data-theme='sage'] {
   --bg: #cddcd1;
   --bg-elevated: #bfd1c4;
@@ -536,4 +545,61 @@ body,
   .reader-spread-columns .reader-block-unit {
     break-inside: avoid-column;
   }
+}
+
+/* 移动端自定义划词选区与拖拽手柄（完全屏蔽 Android 系统自带复制/搜索浮条，仅保留软件专属批注栏） */
+[data-reader-touch-selection='true'] {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  user-select: none;
+}
+[data-reader-touch-selection='true']::selection,
+[data-reader-touch-selection='true'] *::selection {
+  background: transparent;
+  color: inherit;
+}
+.reader-touch-selection-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 38;
+}
+.reader-touch-selection-mark {
+  position: absolute;
+  pointer-events: none;
+  background: var(--accent-soft);
+  border-radius: 3px;
+}
+.reader-touch-selection-grip {
+  position: absolute;
+  width: 38px;
+  height: 40px;
+  transform: translate(-50%, -9px);
+  touch-action: none;
+  pointer-events: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.reader-touch-selection-grip::before,
+.reader-touch-selection-grip::after {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  content: '';
+  background: var(--accent);
+}
+.reader-touch-selection-grip::before {
+  top: 0;
+  width: 2.2px;
+  height: 19px;
+  border-radius: 999px;
+}
+.reader-touch-selection-grip::after {
+  top: 16px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
 }

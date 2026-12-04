@@ -22,6 +22,8 @@ SOURCE_ROOT = Path(r"D:\文献库\中文译本")
 EXTRA_ROOT = Path(r"D:\咕咕嘎嘎反重力\extra-books")
 NEW_BOOKS_ROOT = Path(r"D:\咕咕嘎嘎反重力\new-books")
 ENGLISH_BOOKS_ROOT = Path(r"D:\咕咕嘎嘎反重力\english-books")
+HEIDEGGER_ZH_ROOT = Path(r"D:\咕咕嘎嘎反重力\heidegger-books\zh")
+HEIDEGGER_EN_ROOT = Path(r"D:\咕咕嘎嘎反重力\heidegger-books\en")
 OUT_ROOT = Path(r"D:\咕咕嘎嘎反重力\library-data")
 
 BOOK_META_OVERRIDES = {
@@ -101,6 +103,36 @@ BOOK_META_OVERRIDES = {
     # 4. 现象学与存在哲学 (phenomenology)
     "德国观念论与当前哲学的困境": ("德国观念论与当前哲学的困境", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
     "时间概念史导论": ("时间概念史导论", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "存在与时间": ("存在与时间", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "哲学的基本问题": ("哲学的基本问题", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "存在与真理": ("存在与真理", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "哲学论稿（从本有而来）": ("哲学论稿（从本有而来）", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "荷尔德林诗的阐释": ("荷尔德林诗的阐释", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "黑格尔的经验概念": ("黑格尔的经验概念", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "黑格尔《精神现象学》": ("黑格尔《精神现象学》", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "同一与差异": ("同一与差异", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "形而上学导论": ("形而上学导论", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "形而上学导论（另一译本）": ("形而上学导论（另一译本）", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "康德与形而上学疑难": ("康德与形而上学疑难", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "尼采（第一卷）：作为艺术的权力意志；第二卷：相同者的永恒轮回": ("尼采（第一、二卷）：作为艺术的权力意志；相同者的永恒轮回", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "尼采（第三卷）：作为认识和形而上学的权力意志；第四卷：虚无主义": ("尼采（第三、四卷）：作为认识和形而上学的权力意志；虚无主义", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "林中路": ("林中路", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "在通向语言的途中": ("在通向语言的途中", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "论时间与存在": ("论时间与存在", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "路标": ("路标", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "路标：论根据的本质（1929）": ("路标：论根据的本质（1929）", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "康德《纯粹理性批判》的现象学阐释": ("康德《纯粹理性批判》的现象学阐释", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "谢林：论人类自由的本质": ("谢林：论人类自由的本质", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "现象学的基本问题": ("现象学的基本问题", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "真理的本质：论柏拉图的洞穴比喻与《泰阿泰德》": ("真理的本质：论柏拉图的洞穴比喻与《泰阿泰德》", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "事件": ("事件", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "形而上学的基本概念：世界、有限性、孤独性": ("形而上学的基本概念：世界、有限性、孤独性", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "存有史": ("存有史", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "逻辑的形而上学基础": ("逻辑的形而上学基础", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "根据律": ("根据律", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "关于物的问题": ("关于物的问题", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "物是什么": ("物是什么", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
+    "形而上学是什么": ("形而上学是什么", "马丁·海德格尔", "现象学与存在哲学", "phenomenology"),
     "《存在与时间》释义": ("《存在与时间》释义", "张汝伦", "现象学与存在哲学", "phenomenology"),
     "现代西方哲学十五讲": ("现代西方哲学十五讲", "张汝伦", "现象学与存在哲学", "phenomenology"),
     "黑格尔与我们同在": ("黑格尔与我们同在", "张汝伦", "现象学与存在哲学", "phenomenology"),
@@ -209,6 +241,36 @@ ENGLISH_BOOK_META = {
 
     # 5. 现象学与存在哲学 (phenomenology)
     "history-of-the-concept-of-time": ("History of the Concept of Time: Prolegomena", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-being-and-time": ("Being and Time", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-basic-questions-of-philosophy": ("Basic Questions of Philosophy", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-being-and-truth": ("Being and Truth", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-contributions-to-philosophy": ("Contributions to Philosophy (From Enowning)", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-elucidations-of-holderlins-poetry": ("Elucidations of Hölderlin's Poetry", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-hegels-concept-of-experience": ("Hegel's Concept of Experience", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-hegels-phenomenology-of-spirit": ("Hegel's Phenomenology of Spirit", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-identity-and-difference": ("Identity and Difference", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-introduction-to-metaphysics": ("Introduction to Metaphysics", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-introduction-to-metaphysics-2nd": ("Introduction to Metaphysics (2nd Edition)", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-kant-and-the-problem-of-metaphysics": ("Kant and the Problem of Metaphysics", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-nietzsche-vol-1-2": ("Nietzsche, Vol. I–II: The Will to Power as Art; The Eternal Recurrence of the Same", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-nietzsche-vol-3-4": ("Nietzsche, Vol. III–IV: The Will to Power as Knowledge and as Metaphysics; Nihilism", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-off-the-beaten-track": ("Off the Beaten Track", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-on-the-way-to-language": ("On the Way to Language", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-on-time-and-being": ("On Time and Being", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-pathmarks": ("Pathmarks", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-pathmarks-on-the-essence-of-ground": ("Pathmarks: On the Essence of Ground (1929)", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-phenomenological-interpretation-of-kant": ("Phenomenological Interpretation of Kant's Critique of Pure Reason", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-schellings-treatise-on-human-freedom": ("Schelling's Treatise on the Essence of Human Freedom", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-the-basic-problems-of-phenomenology": ("The Basic Problems of Phenomenology", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-the-essence-of-truth": ("The Essence of Truth: On Plato's Parable of the Cave and the Theaetetus", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-the-event": ("The Event", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-the-fundamental-concepts-of-metaphysics": ("The Fundamental Concepts of Metaphysics: World, Finitude, Solitude", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-the-history-of-beyng": ("The History of Beyng", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-the-metaphysical-foundations-of-logic": ("The Metaphysical Foundations of Logic", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-the-principle-of-ground": ("The Principle of Ground", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-the-question-concerning-the-thing": ("The Question Concerning the Thing", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-what-is-a-thing": ("What Is a Thing?", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
+    "heidegger-what-is-metaphysics": ("What Is Metaphysics?", "Martin Heidegger", "现象学与存在哲学", "phenomenology"),
 
     # 6. 精神分析与后现代 (postmodern)
     "anxiety-the-seminar-of-jacques-lacan-book-x": ("Anxiety: The Seminar of Jacques Lacan, Book X", "Jacques Lacan", "精神分析与后现代", "postmodern"),
@@ -633,7 +695,8 @@ def is_prunable_non_body_chapter(title: str, blocks: list, is_reference_book: bo
     )):
         return True
     if t_norm in (
-        'seriescontents', 'alsointhisseries', 'copyright', '封底', '封面', '版权页', '版权信息', '版权',
+        'seriescontents', 'seriesinformation', 'seriespage', 'copyrightinformation', 'alsointhisseries', 'copyright',
+        '丛书信息', '丛书页', '封底', '封面', '版权页', '版权信息', '版权',
         '书名', '书名页', '扉页', '插图', '索引', '人名索引', '主题索引', '概念索引', '术语索引',
         '列宁所引文献索引', '资料来源索引', '三篇论文索引', '丛书书目', '作者简介', '作者与译者简介',
         '导论作者简介', '如何阅读丛书', '关于转录的说明', '各卷书目', '编辑体例与标准缩写',
@@ -2345,6 +2408,27 @@ def main():
             seen_hashes.add(data_hash)
             sources.append((f, "en"))
 
+    # 5. 海德格尔著作集（中译本 + 英译本，heidegger-books/{zh,en}/*.md）
+    if HEIDEGGER_ZH_ROOT.exists():
+        for f in sorted(HEIDEGGER_ZH_ROOT.glob("*.md")):
+            if f.name.startswith("_") or f.stat().st_size < 1000:
+                continue
+            data_hash = hashlib.md5(f.read_bytes()).hexdigest()
+            if data_hash in seen_hashes:
+                continue
+            seen_hashes.add(data_hash)
+            sources.append((f, "heidegger_zh"))
+
+    if HEIDEGGER_EN_ROOT.exists():
+        for f in sorted(HEIDEGGER_EN_ROOT.glob("*.md")):
+            if f.name.startswith("_") or f.stat().st_size < 1000:
+                continue
+            data_hash = hashlib.md5(f.read_bytes()).hexdigest()
+            if data_hash in seen_hashes:
+                continue
+            seen_hashes.add(data_hash)
+            sources.append((f, "heidegger_en"))
+
     catalog = []
     search_index = []
     palette_counters = {}
@@ -2354,7 +2438,7 @@ def main():
         rel = str(src.relative_to(SOURCE_ROOT)) if origin == "main" else f"{origin}/{src.name}"
         stem = src.stem
         top_folder = src.relative_to(SOURCE_ROOT).parts[0] if origin == "main" else origin
-        lang = "en" if origin == "en" else "zh"
+        lang = "en" if origin in ("en", "heidegger_en") else "zh"
 
         if lang == "en":
             if stem in ENGLISH_BOOK_META:
@@ -2533,7 +2617,7 @@ def main():
     (OUT_ROOT / "catalog.json").write_text(
         json.dumps({
             "version": 4,
-            "generatedAt": "2026-11-27",
+            "generatedAt": "2026-12-04",
             "bookCount": len(catalog),
             "totalChars": sum(b["charCount"] for b in catalog),
             "books": catalog,

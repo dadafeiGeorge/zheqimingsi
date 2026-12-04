@@ -23,11 +23,18 @@ declare global {
       saveImageDataUrl: (dataUrl: string, defaultName: string) => Promise<{ ok: boolean; path?: string }>
       importLocalFile: () => Promise<{ name: string; content: string } | null>
       openExternal: (url: string) => void
+      saveSecret?: (key: string, value: string) => Promise<boolean>
+      loadSecret?: (key: string) => Promise<string>
+      deleteSecret?: (key: string) => Promise<boolean>
     }
     AndroidBridge?: {
       getAppVersion: () => string
       getInitialCatalogJson?: () => string
+      notifyRendererReady?: () => void
+      isSystemDarkMode?: () => boolean
       setStatusBarTheme: (isDark: boolean, bgColorHex: string) => void
+      setThemePrefs?: (isDark: boolean, bgColorHex: string, followSystem: boolean, oledPureBlack: boolean) => void
+      setSuppressNativeSelection?: (suppress: boolean) => void
       setImmersiveFullscreen: (on: boolean) => void
       setKeepScreenOn: (on: boolean) => void
       setVolumeKeyTurn: (on: boolean) => void
@@ -57,6 +64,9 @@ declare global {
       httpRequest?: (reqId: string, payloadJson: string) => void
       httpStreamStart?: (reqId: string, payloadJson: string) => void
       httpStreamAbort?: (reqId: string) => void
+      saveSecret?: (key: string, value: string) => boolean
+      loadSecret?: (key: string) => string
+      deleteSecret?: (key: string) => boolean
     }
     __onAndroidRadioEvent?: (event: any) => void
     __onAndroidVoicesResult?: (voicesJson: string) => void
@@ -65,6 +75,7 @@ declare global {
     __onAndroidHttpResponse?: (reqId: string, result: NativeHttpResponse) => void
     __onAndroidHttpStream?: (reqId: string, eventType: 'chunk' | 'done' | 'error', data: string) => void
     __onAndroidFileExportResult?: (exportId: string, result: FileExportResult) => void
+    __onAndroidSystemThemeChange?: (isDark: boolean) => void
   }
 }
 
@@ -148,7 +159,7 @@ export async function exportTextFile(
 
 export interface NativeHttpRequestOptions {
   url: string
-  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD' | 'PROPFIND' | 'MKCOL'
   headers?: Record<string, string>
   body?: string
   timeoutMs?: number
@@ -430,14 +441,71 @@ const THEME_BG_HEX: Record<ThemeId, { dark: boolean; hex: string }> = {
   sage: { dark: false, hex: '#CDDCD1' },
 }
 
-export function syncSystemChrome(theme: ThemeId) {
+export function getSystemDarkMode(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    if (typeof window.AndroidBridge?.isSystemDarkMode === 'function') {
+      return Boolean(window.AndroidBridge.isSystemDarkMode())
+    }
+  } catch {}
+  try {
+    return Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+  } catch {
+    return false
+  }
+}
+
+export function subscribeSystemDarkMode(listener: (isDark: boolean) => void): () => void {
+  if (typeof window === 'undefined') return () => {}
+  const prevAndroidCb = window.__onAndroidSystemThemeChange
+  window.__onAndroidSystemThemeChange = (isDark: boolean) => {
+    try {
+      listener(Boolean(isDark))
+    } catch {}
+    prevAndroidCb?.(isDark)
+  }
+  const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+  const onMediaChange = (e: MediaQueryListEvent) => {
+    try {
+      listener(Boolean(e.matches))
+    } catch {}
+  }
+  try {
+    mq?.addEventListener?.('change', onMediaChange)
+  } catch {}
+  return () => {
+    if (window.__onAndroidSystemThemeChange) {
+      window.__onAndroidSystemThemeChange = prevAndroidCb
+    }
+    try {
+      mq?.removeEventListener?.('change', onMediaChange)
+    } catch {}
+  }
+}
+
+export function syncSystemChrome(
+  theme: ThemeId,
+  oledPureBlack = false,
+  followSystemTheme = false
+) {
   document.documentElement.setAttribute('data-theme', theme)
-  const info = THEME_BG_HEX[theme] || THEME_BG_HEX.paper
+  const useOled = theme === 'night' && Boolean(oledPureBlack)
+  if (useOled) {
+    document.documentElement.setAttribute('data-oled', 'true')
+  } else {
+    document.documentElement.removeAttribute('data-oled')
+  }
+  const baseInfo = THEME_BG_HEX[theme] || THEME_BG_HEX.paper
+  const hex = useOled ? '#000000' : baseInfo.hex
   const meta = document.querySelector('meta[name="theme-color"]')
-  if (meta) meta.setAttribute('content', info.hex)
+  if (meta) meta.setAttribute('content', hex)
   try {
     window.electronAPI?.syncTheme?.(theme)
-    window.AndroidBridge?.setStatusBarTheme(info.dark, info.hex)
+    if (window.AndroidBridge?.setThemePrefs) {
+      window.AndroidBridge.setThemePrefs(baseInfo.dark, hex, Boolean(followSystemTheme), Boolean(oledPureBlack))
+    } else {
+      window.AndroidBridge?.setStatusBarTheme(baseInfo.dark, hex)
+    }
   } catch {}
 }
 
@@ -557,4 +625,90 @@ export function dispatchRegisteredBackHandlers(): boolean {
     } catch {}
   }
   return false
+}
+
+// ---------- 跨端安全凭据存储（Electron safeStorage DPAPI / Android KeyStore AES-GCM / 浏览器本地兜底） ----------
+const WEB_SECRET_PREFIX = 'lumen_secret_v1:'
+
+export function hasNativeSecureStorage(): boolean {
+  const p = getPlatform()
+  if (p === 'electron') return Boolean(window.electronAPI?.saveSecret && window.electronAPI?.loadSecret)
+  if (p === 'android') return Boolean(window.AndroidBridge?.saveSecret && window.AndroidBridge?.loadSecret)
+  return false
+}
+
+export async function saveSecureSecret(key: string, value: string): Promise<boolean> {
+  if (!key) return false
+  const p = getPlatform()
+  if (p === 'electron' && window.electronAPI?.saveSecret) {
+    try {
+      return await window.electronAPI.saveSecret(key, value)
+    } catch {
+      return false
+    }
+  }
+  if (p === 'android' && window.AndroidBridge?.saveSecret) {
+    try {
+      return Boolean(window.AndroidBridge.saveSecret(key, value))
+    } catch {
+      return false
+    }
+  }
+  try {
+    if (!value) localStorage.removeItem(WEB_SECRET_PREFIX + key)
+    else localStorage.setItem(WEB_SECRET_PREFIX + key, btoa(unescape(encodeURIComponent(value))))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function loadSecureSecret(key: string): Promise<string> {
+  if (!key) return ''
+  const p = getPlatform()
+  if (p === 'electron' && window.electronAPI?.loadSecret) {
+    try {
+      return (await window.electronAPI.loadSecret(key)) || ''
+    } catch {
+      return ''
+    }
+  }
+  if (p === 'android' && window.AndroidBridge?.loadSecret) {
+    try {
+      return window.AndroidBridge.loadSecret(key) || ''
+    } catch {
+      return ''
+    }
+  }
+  try {
+    const raw = localStorage.getItem(WEB_SECRET_PREFIX + key)
+    return raw ? decodeURIComponent(escape(atob(raw))) : ''
+  } catch {
+    return ''
+  }
+}
+
+export async function deleteSecureSecret(key: string): Promise<boolean> {
+  if (!key) return false
+  const p = getPlatform()
+  if (p === 'electron' && window.electronAPI?.deleteSecret) {
+    try {
+      return await window.electronAPI.deleteSecret(key)
+    } catch {
+      return false
+    }
+  }
+  if (p === 'android' && window.AndroidBridge?.deleteSecret) {
+    try {
+      return Boolean(window.AndroidBridge.deleteSecret(key))
+    } catch {
+      return false
+    }
+  }
+  try {
+    localStorage.removeItem(WEB_SECRET_PREFIX + key)
+    return true
+  } catch {
+    return false
+  }
 }

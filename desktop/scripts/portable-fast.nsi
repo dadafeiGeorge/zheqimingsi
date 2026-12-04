@@ -19,12 +19,12 @@ Name "哲启明思"
 Icon "${ICON_PATH}"
 OutFile "${OUT_FILE}"
 
-VIProductVersion "1.3.1.0"
+VIProductVersion "1.4.0.0"
 VIAddVersionKey "ProductName" "哲启明思"
-VIAddVersionKey "FileDescription" "哲启明思 v1.3.1 (2026.11.30) · 哲学典藏阅读与思想电台"
-VIAddVersionKey "FileVersion" "1.3.1"
-VIAddVersionKey "ProductVersion" "1.3.1 (2026.11.30)"
-VIAddVersionKey "LegalCopyright" "哲启明思 · 2026.11.30"
+VIAddVersionKey "FileDescription" "哲启明思 v1.4 beta版 (2026.12.03) · 哲学典藏阅读与思想电台"
+VIAddVersionKey "FileVersion" "v1.4 beta版"
+VIAddVersionKey "ProductVersion" "v1.4 beta版 (2026.12.03)"
+VIAddVersionKey "LegalCopyright" "哲启明思 · 2026.12.03"
 
 Var CACHE_ROOT
 Var CACHE_DIR

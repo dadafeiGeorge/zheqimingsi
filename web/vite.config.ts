@@ -16,5 +16,21 @@ export default defineConfig({
     assetsDir: 'assets',
     sourcemap: false,
     target: 'es2020',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
+            return 'vendor-react'
+          }
+          if (id.includes('node_modules/lucide-react')) {
+            return 'vendor-icons'
+          }
+          if (id.includes('/src/services/sync/') || id.includes('\\src\\services\\sync\\')) {
+            return 'sync-engine'
+          }
+          return undefined
+        },
+      },
+    },
   },
 })

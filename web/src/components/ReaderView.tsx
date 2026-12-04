@@ -20,12 +20,14 @@ import {
   Maximize,
   MessageSquarePlus,
   Minimize,
+  Moon,
   Pencil,
   PlusCircle,
   RotateCcw,
   Search,
   Settings2,
   Sparkles,
+  Sun,
   Trash2,
   Type,
   Underline,
@@ -47,6 +49,7 @@ import type {
   RadioQueueItem,
   RadioState,
   ReaderSettings,
+  ReadingAnchor,
   TranslationEngineId,
   TranslationSettings,
 } from '../types'
@@ -56,7 +59,6 @@ import {
   DEFAULT_READER_SETTINGS,
   loadHighlightStylePref,
   recordStudySeconds,
-  saveBookProgress,
   saveHighlightStylePref,
 } from '../services/storage'
 import {
@@ -75,21 +77,26 @@ import {
   resolveChapterFootnotes,
   type BlockSelectionSpan,
 } from '../utils/inlineHighlights'
+import { useReadingPosition, type PositionTarget } from '../hooks/useReadingPosition'
 import { QuoteCardModal } from './QuoteCardModal'
 import { AiAssistantPanel, type AiReadingContext } from './AiAssistantPanel'
+import { ReaderTouchSelection } from './ReaderTouchSelection'
+import { radioEngine } from '../services/radioEngine'
 
 interface ReaderViewProps {
   bookId: string
   initialChapterIndex: number
   initialBlockIndex: number
   initialScrollRatio?: number
+  initialAnchor?: ReadingAnchor
+  initialHighlightJump?: boolean
   settings: ReaderSettings
   onUpdateSettings: (partial: Partial<ReaderSettings>) => void
   onResetSettings: () => void
   isFullscreen: boolean
   isWindowFullscreen?: boolean
   onToggleFullscreen: (next?: boolean) => void
-  radio: RadioState
+  radio?: RadioState
   highlights: HighlightItem[]
   bookmarks: BookmarkItem[]
   onAddHighlight: (item: HighlightItem | HighlightItem[]) => void
@@ -144,13 +151,15 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   initialChapterIndex,
   initialBlockIndex,
   initialScrollRatio = 0,
+  initialAnchor,
+  initialHighlightJump = false,
   settings,
   onUpdateSettings,
   onResetSettings,
   isFullscreen,
   isWindowFullscreen = false,
   onToggleFullscreen,
-  radio,
+  radio: radioProp,
   highlights,
   bookmarks,
   onAddHighlight,
@@ -169,6 +178,27 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   onSaveAiConversations,
   onOpenAiSettings,
 }) => {
+  // 阅读器仅订阅跟读与播报状态相关的粗粒度字段，彻底忽略后台电台每 250ms 的进度时间滴答刷新
+  const [liveRadio, setLiveRadio] = useState<RadioState>(() => radioProp || radioEngine.getState())
+  useEffect(() => {
+    if (radioProp) {
+      setLiveRadio(radioProp)
+      return
+    }
+    setLiveRadio(radioEngine.getState())
+    return radioEngine.subscribe((next) => {
+      setLiveRadio((prev) =>
+        prev.status === next.status &&
+        prev.bookId === next.bookId &&
+        prev.bookTitle === next.bookTitle &&
+        prev.chapterIndex === next.chapterIndex &&
+        prev.blockIndex === next.blockIndex
+          ? prev
+          : next
+      )
+    })
+  }, [radioProp])
+  const radio = radioProp || liveRadio
   const [meta, setMeta] = useState<BookMeta | null>(null)
   const [chapter, setChapter] = useState<ChapterContent | null>(null)
   const [chapterIndex, setChapterIndex] = useState(initialChapterIndex)
@@ -286,6 +316,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   // 仅依据窗口真实宽度判断是否进入移动端轻点模式，避免桌面端拉开右侧 AI 分栏导致正文列窄于 768px 时误切手机模式
   const isMobileTapMode = getPlatform() === 'android' || windowWidth < 768
+  // 自定义触摸划词层仅在 Android 或粗指针触屏设备启用，避免桌面端窄窗鼠标划词被禁用
+  const useTouchSelection =
+    isMobileTapMode &&
+    (getPlatform() === 'android' ||
+      (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)').matches)))
 
   const [pageIdx, setPageIdx] = useState(0)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -309,9 +344,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   }, [showTranslateMenu])
   const blockRefs = useRef<Map<number, HTMLDivElement>>(new Map())
   const activeTocItemRef = useRef<HTMLDivElement | null>(null)
-  const saveProgressTimerRef = useRef<number | null>(null)
-  const restoredInitialScrollRef = useRef<boolean>(false)
-  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null)
+  const [positionTarget, setPositionTarget] = useState<PositionTarget | null>(null)
+  const consumedInitialTargetRef = useRef<boolean>(false)
+  const touchStartRef = useRef<{ x: number; y: number; time: number; locked?: 'x' | 'y'; lastDx?: number } | null>(null)
+  const swipeRafRef = useRef<number>(0)
+  const swipePendingDxRef = useRef<number>(0)
+  const touchSelectionDraggingRef = useRef<boolean>(false)
   const lastSwipeAtRef = useRef<number>(0)
   const lastScrollTopRef = useRef<number>(0)
 
@@ -415,7 +453,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
 
   useEffect(() => {
     setChapterIndex(initialChapterIndex)
-    restoredInitialScrollRef.current = false
+    consumedInitialTargetRef.current = false
   }, [bookId, initialChapterIndex])
 
   // 实时监听阅读器容器尺寸，供分页模式精准计算每页可容纳字数
@@ -457,41 +495,26 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         const resolvedChapterIdx = ch.chapterIndex
         const jumpBlock = pendingJumpBlockRef.current
         pendingJumpBlockRef.current = null
-        const targetBlock =
-          jumpBlock !== null ? jumpBlock : resolvedChapterIdx === initialChapterIndex ? initialBlockIndex || 0 : 0
-        const shouldRestoreScroll =
-          !restoredInitialScrollRef.current &&
-          jumpBlock === null &&
-          targetBlock === 0 &&
-          resolvedChapterIdx === initialChapterIndex &&
-          initialScrollRatio > 0.01
+        const useInitial =
+          !consumedInitialTargetRef.current && jumpBlock === null && resolvedChapterIdx === initialChapterIndex
+        if (useInitial) {
+          consumedInitialTargetRef.current = true
+        }
+        const targetBlock = jumpBlock !== null ? jumpBlock : useInitial ? initialBlockIndex || 0 : 0
+        const shouldRestoreScroll = useInitial && targetBlock === 0 && initialScrollRatio > 0.01
+        const isJump = jumpBlock !== null || (useInitial && initialHighlightJump)
 
-        saveBookProgress({
-          bookId,
-          chapterIndex: resolvedChapterIdx,
+        setPositionTarget({
+          token: seq,
           blockIndex: targetBlock,
-          scrollRatio: shouldRestoreScroll ? initialScrollRatio : 0,
-          updatedAt: Date.now(),
+          ratio: shouldRestoreScroll ? initialScrollRatio : 0,
+          anchor: useInitial ? initialAnchor : undefined,
+          isJump,
         })
-
-        window.setTimeout(() => {
-          if (!alive || seq !== loadSeqRef.current) return
-          if (targetBlock > 0) {
-            const el = blockRefs.current.get(targetBlock)
-            el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-            if (jumpBlock !== null) {
-              setFlashBlockIndex(targetBlock)
-              window.setTimeout(() => setFlashBlockIndex((cur) => (cur === targetBlock ? null : cur)), 2500)
-            }
-          } else if (shouldRestoreScroll && scrollRef.current) {
-            restoredInitialScrollRef.current = true
-            const max = Math.max(0, scrollRef.current.scrollHeight - scrollRef.current.clientHeight)
-            scrollRef.current.scrollTo({ top: Math.round(max * initialScrollRatio), behavior: 'auto' })
-            setScrollPct(Math.round(initialScrollRatio * 100))
-          } else {
-            scrollRef.current?.scrollTo({ top: 0, behavior: 'auto' })
-          }
-        }, 70)
+        if (isJump && targetBlock > 0) {
+          setFlashBlockIndex(targetBlock)
+          window.setTimeout(() => setFlashBlockIndex((cur) => (cur === targetBlock ? null : cur)), 2500)
+        }
       })
       .catch((err) => {
         if (!alive || seq !== loadSeqRef.current) return
@@ -605,6 +628,20 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     viewportSize.height,
   ])
 
+  const readingPosition = useReadingPosition({
+    bookId,
+    chapter,
+    loading,
+    blocks: displayBlocks,
+    pages,
+    paginated: isPaginated,
+    page: pageIdx,
+    setPage: setPageIdx,
+    container: scrollRef,
+    target: positionTarget,
+    onScrollPctChange: setScrollPct,
+  })
+
   // 当分页切分后跳转目标段落或搜索命中段落时，自动翻到所在页
   useEffect(() => {
     if (!isPaginated || flashBlockIndex === null) return
@@ -644,6 +681,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         const el = blockRefs.current.get(hit.blockIndex)
         el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
         setFlashBlockIndex(hit.blockIndex)
+        readingPosition.schedule()
         window.setTimeout(() => setFlashBlockIndex((cur) => (cur === hit.blockIndex ? null : cur)), 2500)
       }, 40)
     } else {
@@ -767,15 +805,16 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   const isMouseSelectingRef = useRef<boolean>(false)
 
   const captureCurrentSelection = useCallback(() => {
-    if (isMouseSelectingRef.current) return
+    if (isMouseSelectingRef.current || touchSelectionDraggingRef.current) return
     const sel = window.getSelection()
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       return
     }
-    const text = sel.toString().trim()
+    const range = sel.getRangeAt(0)
+    // 关键：移动端自定义划词区设置了 user-select: none 屏蔽系统菜单，Chromium 中 sel.toString() 会返回空串，必须读取 range.toString()
+    const text = range.toString().trim()
     if (!text) return
 
-    const range = sel.getRangeAt(0)
     const containerEl = articleRef.current
     if (
       !containerEl ||
@@ -828,6 +867,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
   useEffect(() => {
     let timer: number | null = null
     const onMouseDown = (e: MouseEvent) => {
+      if (useTouchSelection) return
       const target = e.target as HTMLElement | null
       // 点击悬浮批注栏内部按钮时保持当前选区，不干扰按钮点击
       if (target?.closest('[data-selection-toolbar="true"]')) return
@@ -840,6 +880,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       setSelectionMenu(null)
     }
     const onMouseUp = (e: MouseEvent) => {
+      if (useTouchSelection) return
       const target = e.target as HTMLElement | null
       if (target?.closest('[data-selection-toolbar="true"]')) {
         isMouseSelectingRef.current = false
@@ -859,11 +900,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       isMouseSelectingRef.current = false
     }
     const onSelectionChange = () => {
-      // 鼠标按住拖拽期间绝不弹出批注栏，仅在触屏手柄微调或松开鼠标后触发
-      if (isMouseSelectingRef.current) return
+      // 鼠标按住拖拽或触屏自定义手柄拖拽期间绝不弹出批注栏
+      if (isMouseSelectingRef.current || touchSelectionDraggingRef.current) return
       if (timer !== null) window.clearTimeout(timer)
       timer = window.setTimeout(() => {
-        if (isMouseSelectingRef.current) return
+        if (isMouseSelectingRef.current || touchSelectionDraggingRef.current) return
         const sel = window.getSelection()
         if (!sel || sel.isCollapsed) {
           setSelectionMenu(null)
@@ -883,7 +924,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
       window.removeEventListener('blur', onWindowBlur)
       document.removeEventListener('selectionchange', onSelectionChange)
     }
-  }, [captureCurrentSelection])
+  }, [captureCurrentSelection, useTouchSelection])
 
   const handleScroll = () => {
     const el = scrollRef.current
@@ -904,56 +945,102 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     if (!isMobileTapMode && selectionMenu) setSelectionMenu(null)
     if (!isMobileTapMode && footnotePopup) setFootnotePopup(null)
 
-    if (saveProgressTimerRef.current !== null) {
-      window.clearTimeout(saveProgressTimerRef.current)
-    }
-    saveProgressTimerRef.current = window.setTimeout(() => {
-      saveBookProgress({
-        bookId,
-        chapterIndex,
-        blockIndex: 0,
-        scrollRatio: ratio,
-        updatedAt: Date.now(),
-      })
-    }, 450)
+    readingPosition.schedule()
   }
 
-  useEffect(() => {
-    return () => {
-      if (saveProgressTimerRef.current !== null) {
-        window.clearTimeout(saveProgressTimerRef.current)
-      }
+  // 触摸左右滑动翻页手势（仅分页模式且无划词选区时生效；rAF 节流保证每帧最多更新一次画面位置，跟手零冗余重排）
+  const resetSwipeTransform = (animateBack: boolean) => {
+    if (swipeRafRef.current) {
+      window.cancelAnimationFrame(swipeRafRef.current)
+      swipeRafRef.current = 0
     }
-  }, [])
+    const art = articleRef.current
+    if (!art) return
+    if (animateBack) {
+      art.style.transition = 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)'
+      art.style.transform = ''
+      window.setTimeout(() => {
+        if (articleRef.current) articleRef.current.style.transition = ''
+      }, 170)
+    } else {
+      art.style.transition = ''
+      art.style.transform = ''
+    }
+  }
 
-  // 触摸左右滑动翻页手势（仅分页模式且无划词选区时生效）
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (!isPaginated || e.touches.length !== 1) return
+    if (!isPaginated || e.touches.length !== 1 || touchSelectionDraggingRef.current) return
     const sel = window.getSelection()
     if (sel && !sel.isCollapsed) return
     touchStartRef.current = {
       x: e.touches[0].clientX,
       y: e.touches[0].clientY,
       time: Date.now(),
+      lastDx: 0,
+    }
+  }
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    const st = touchStartRef.current
+    if (!isPaginated || !st || e.touches.length !== 1 || touchSelectionDraggingRef.current) return
+    const dx = e.touches[0].clientX - st.x
+    const dy = e.touches[0].clientY - st.y
+    if (!st.locked) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+        st.locked = 'y'
+        return
+      }
+      if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+        st.locked = 'x'
+      } else {
+        return
+      }
+    }
+    if (st.locked !== 'x') return
+    const clampedDx = Math.max(-140, Math.min(140, dx * 0.68))
+    st.lastDx = dx
+    swipePendingDxRef.current = clampedDx
+    if (!swipeRafRef.current) {
+      swipeRafRef.current = window.requestAnimationFrame(() => {
+        swipeRafRef.current = 0
+        const art = articleRef.current
+        if (art && touchStartRef.current?.locked === 'x') {
+          art.style.transition = 'none'
+          art.style.transform = `translate3d(${swipePendingDxRef.current}px, 0, 0)`
+        }
+      })
     }
   }
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (!isPaginated || !touchStartRef.current || e.changedTouches.length !== 1) return
+    const st = touchStartRef.current
+    if (!isPaginated || !st || e.changedTouches.length !== 1) return
     const sel = window.getSelection()
     if (sel && !sel.isCollapsed) {
       touchStartRef.current = null
+      resetSwipeTransform(false)
       return
     }
-    const dx = e.changedTouches[0].clientX - touchStartRef.current.x
-    const dy = e.changedTouches[0].clientY - touchStartRef.current.y
-    const dt = Date.now() - touchStartRef.current.time
+    const dx = e.changedTouches[0].clientX - st.x
+    const dy = e.changedTouches[0].clientY - st.y
+    const dt = Date.now() - st.time
+    const wasLockedX = st.locked === 'x'
     touchStartRef.current = null
-    if (dt < 600 && Math.abs(dx) > 58 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+    if (dt < 650 && Math.abs(dx) > 54 && Math.abs(dx) > Math.abs(dy) * 1.45) {
       lastSwipeAtRef.current = Date.now()
+      resetSwipeTransform(false)
       triggerHaptic()
       turnPage(dx < 0 ? 'next' : 'prev')
+    } else if (wasLockedX) {
+      resetSwipeTransform(true)
     }
+  }
+
+  const handleTouchCancel = () => {
+    if (touchStartRef.current?.locked === 'x') {
+      resetSwipeTransform(true)
+    }
+    touchStartRef.current = null
   }
 
   // 按段落分组该章节的全部高亮/批注（同一段落支持多条独立划线与批注）
@@ -1571,6 +1658,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       window.setTimeout(() => {
                         blockRefs.current.get(hl.blockIndex)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
                         setFlashBlockIndex(hl.blockIndex)
+                        readingPosition.schedule()
                         window.setTimeout(() => setFlashBlockIndex((cur) => (cur === hl.blockIndex ? null : cur)), 2400)
                       }, 40)
                     } else {
@@ -1857,14 +1945,46 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           <button
             onClick={() => {
               triggerHaptic()
+              if (settings.theme === 'night') {
+                const lightTarget = settings.preferredLightTheme || 'paper'
+                onUpdateSettings({ theme: lightTarget, followSystemTheme: false })
+              } else {
+                const currentLight =
+                  settings.theme === 'sepia' || settings.theme === 'sage' ? settings.theme : 'paper'
+                onUpdateSettings({
+                  theme: 'night',
+                  preferredLightTheme: currentLight,
+                  followSystemTheme: false,
+                })
+              }
+            }}
+            className="w-9 h-9 md:w-8 md:h-8 rounded-xl flex items-center justify-center transition-colors hover:opacity-80 active:scale-95"
+            style={{ color: settings.theme === 'night' ? 'var(--accent)' : 'var(--text-secondary)' }}
+            title={settings.theme === 'night' ? '切换为日间浅色主题' : '切换为夜间深色主题'}
+            aria-label={settings.theme === 'night' ? '切换为日间主题' : '切换为夜间主题'}
+          >
+            {settings.theme === 'night' ? (
+              <Sun className="w-[18px] h-[18px] md:w-4 md:h-4" />
+            ) : (
+              <Moon className="w-[18px] h-[18px] md:w-4 md:h-4" />
+            )}
+          </button>
+
+          <button
+            onClick={() => {
+              triggerHaptic()
               if (!meta || !chapter) return
-              const excerpt = displayBlocks.find((b) => b.type === 'paragraph')?.speakText.slice(0, 80) || chapter.title
+              const currentBlk = readingPosition.getCurrentBlock()
+              const excerpt =
+                currentBlk?.speakText.slice(0, 80) ||
+                displayBlocks.find((b) => b.type === 'paragraph')?.speakText.slice(0, 80) ||
+                chapter.title
               onToggleBookmark({
                 bookId,
                 bookTitle: meta.title,
                 chapterIndex,
                 chapterTitle: chapter.title,
-                blockIndex: 0,
+                blockIndex: currentBlk?.index ?? 0,
                 excerpt,
               })
             }}
@@ -1924,7 +2044,9 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           ref={scrollRef}
           onScroll={handleScroll}
           onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchCancel}
           className={`flex-1 min-w-0 overflow-y-auto relative transition-colors duration-200 ${adaptiveReaderPadX} ${
             isMobileTapMode
               ? 'pt-6 pb-20 safe-top'
@@ -2015,8 +2137,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           ) : chapter ? (
             <article
               ref={articleRef}
+              data-reader-touch-selection={useTouchSelection ? 'true' : undefined}
               onClick={handleArticleClick}
-              className={`mx-auto ${colMaxWidth} ${fontClass} reader-prose select-text animate-float-in transition-colors duration-200 ${
+              className={`mx-auto ${colMaxWidth} ${fontClass} reader-prose ${
+                useTouchSelection ? '' : 'select-text'
+              } animate-float-in transition-colors duration-200 ${
                 isAnyFullscreen || isSpread
                   ? viewportSize.width < 760
                     ? 'reader-book-sheet px-5 sm:px-7 py-6 md:py-8'
@@ -2668,6 +2793,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
             onClearQuote={() => setAiQuoteContext(null)}
             onOpenAiSettings={onOpenAiSettings}
             onOpenTranslationSettings={onOpenTranslationSettings}
+            notes={highlights}
             onSaveAsNote={(aiReply, quote) => {
               if (!meta || !chapter) return
               const targetText = quote || aiQuoteContext?.text || chapter.title
@@ -2688,6 +2814,30 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           />
         )}
       </div>
+
+      {/* 移动端专属自定义划词选区与拖拽滚屏手柄（彻底屏蔽 Android 系统自带浮条，仅保留软件专属工具栏） */}
+      <ReaderTouchSelection
+        enabled={useTouchSelection}
+        canStart={
+          !loading &&
+          !showSettings &&
+          !showToc &&
+          !showInBookSearch &&
+          !showTranslateMenu &&
+          !aiDrawerOpen &&
+          !noteComposer &&
+          !activeGlossaryModal
+        }
+        chapterKey={`${bookId}:${chapterIndex}:${isPaginated ? pageIdx : 'scroll'}`}
+        scrollRef={scrollRef}
+        articleRef={articleRef}
+        draggingRef={touchSelectionDraggingRef}
+        onDragStart={() => {
+          setSelectionMenu(null)
+          setMobileChromeOpen(false)
+        }}
+        onCommit={captureCurrentSelection}
+      />
 
       {/* 手动划词工具栏（完整实现图一双排结构：上排 复制/搜索/翻译/朗读/批注/AI/金句卡；下排 删除/荧光高亮/下划线/5色圆点） */}
       {selectionMenu && (
@@ -4191,6 +4341,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
           onClearQuote={() => setAiQuoteContext(null)}
           onOpenAiSettings={onOpenAiSettings}
           onOpenTranslationSettings={onOpenTranslationSettings}
+          notes={highlights}
           onSaveAsNote={(aiReply, quote) => {
             if (!meta || !chapter) return
             const targetText = quote || aiQuoteContext?.text || chapter.title

@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { getUiLang, setUiLang } from './i18n'
+import { APP_BUILD_DATE, APP_VERSION_LABEL } from '../version'
 import type {
   AiConversation,
   AiSettings,
@@ -20,6 +21,12 @@ import type {
   TranslationSettings,
   UserCollection,
 } from '../types'
+
+/** 本地学习数据变更事件（供界面刷新与未来网络同步模块低耦合订阅） */
+export const LEARNING_DATA_EVENT = 'philo-learning-data-changed'
+function learningDataChanged() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(LEARNING_DATA_EVENT))
+}
 
 const KEYS = {
   settings: 'lumen_reader_settings_v1',
@@ -74,8 +81,39 @@ export const DEFAULT_AI_SETTINGS: AiSettings = {
   unlimitedOutput: true,
 }
 
+export const MOBILE_BOTTOM_TAB_ORDER: NonNullable<ReaderSettings['mobileBottomTabs']> = [
+  'library',
+  'reader',
+  'radio',
+  'ai',
+  'notes',
+  'settings',
+]
+
+export const DEFAULT_MOBILE_BOTTOM_TABS: NonNullable<ReaderSettings['mobileBottomTabs']> = [
+  'library',
+  'radio',
+  'ai',
+  'notes',
+  'settings',
+]
+
+export function normalizeMobileBottomTabs(
+  tabs?: ReaderSettings['mobileBottomTabs']
+): NonNullable<ReaderSettings['mobileBottomTabs']> {
+  const source = Array.isArray(tabs) && tabs.length > 0 ? tabs : DEFAULT_MOBILE_BOTTOM_TABS
+  const set = new Set(source)
+  set.add('library')
+  set.add('settings')
+  return MOBILE_BOTTOM_TAB_ORDER.filter((id) => set.has(id))
+}
+
 export const DEFAULT_READER_SETTINGS: ReaderSettings = {
   theme: 'paper',
+  preferredLightTheme: 'paper',
+  followSystemTheme: false,
+  oledPureBlack: false,
+  mobileBottomTabs: [...DEFAULT_MOBILE_BOTTOM_TABS],
   fontFamily: 'serif',
   fontSize: 18,
   lineHeight: 1.9,
@@ -199,6 +237,10 @@ export function loadAllRadioBookProgress(): Record<string, RadioCheckpoint> {
   return safeParseRaw<Record<string, RadioCheckpoint>>(localStorage.getItem(KEYS.radioBookProgress), {})
 }
 
+export function saveAllRadioBookProgress(map: Record<string, RadioCheckpoint>) {
+  localStorage.setItem(KEYS.radioBookProgress, JSON.stringify(map))
+}
+
 export function getRadioBookProgress(bookId: string): RadioCheckpoint | null {
   if (!bookId) return null
   const map = loadAllRadioBookProgress()
@@ -214,22 +256,25 @@ export function saveBookProgress(p: ReadingProgress) {
   const all = loadAllProgress()
   all[p.bookId] = p
   localStorage.setItem(KEYS.progress, JSON.stringify(all))
+  learningDataChanged()
 }
 
 export function loadHighlights(): HighlightItem[] {
   return safeParseRaw(localStorage.getItem(KEYS.highlights), [])
 }
 
-export function saveHighlights(list: HighlightItem[]) {
+export function saveHighlights(list: HighlightItem[], opts?: { silent?: boolean }) {
   localStorage.setItem(KEYS.highlights, JSON.stringify(list))
+  if (!opts?.silent) learningDataChanged()
 }
 
 export function loadBookmarks(): BookmarkItem[] {
   return safeParseRaw(localStorage.getItem(KEYS.bookmarks), [])
 }
 
-export function saveBookmarks(list: BookmarkItem[]) {
+export function saveBookmarks(list: BookmarkItem[], opts?: { silent?: boolean }) {
   localStorage.setItem(KEYS.bookmarks, JSON.stringify(list))
+  if (!opts?.silent) learningDataChanged()
 }
 
 export function loadRadioQueue(): RadioQueueItem[] {
@@ -240,12 +285,39 @@ export function saveRadioQueue(list: RadioQueueItem[]) {
   localStorage.setItem(KEYS.radioQueue, JSON.stringify(list))
 }
 
+const FAVORITES_UPDATED_KEY = 'lumen_favorites_updated_v1'
+const DELETED_COLLECTIONS_KEY = 'lumen_deleted_collections_v1'
+const DELETED_ZONES_KEY = 'lumen_deleted_zones_v1'
+
 export function loadFavorites(): string[] {
   return safeParseRaw(localStorage.getItem(KEYS.favorites), [])
 }
 
-export function saveFavorites(ids: string[]) {
+export function loadFavoritesUpdatedAt(): number {
+  const n = Number(localStorage.getItem(FAVORITES_UPDATED_KEY) || '0')
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+export function saveFavorites(ids: string[], opts?: { updatedAt?: number; silent?: boolean }) {
   localStorage.setItem(KEYS.favorites, JSON.stringify(ids))
+  localStorage.setItem(FAVORITES_UPDATED_KEY, String(opts?.updatedAt ?? Date.now()))
+  if (!opts?.silent) learningDataChanged()
+}
+
+export function loadDeletedCollectionIds(): Record<string, number> {
+  return safeParseRaw<Record<string, number>>(localStorage.getItem(DELETED_COLLECTIONS_KEY), {})
+}
+
+export function saveDeletedCollectionIds(map: Record<string, number>) {
+  localStorage.setItem(DELETED_COLLECTIONS_KEY, JSON.stringify(map))
+}
+
+export function loadDeletedZoneIds(): Record<string, number> {
+  return safeParseRaw<Record<string, number>>(localStorage.getItem(DELETED_ZONES_KEY), {})
+}
+
+export function saveDeletedZoneIds(map: Record<string, number>) {
+  localStorage.setItem(DELETED_ZONES_KEY, JSON.stringify(map))
 }
 
 const IS_647_EDITION = import.meta.env.VITE_EDITION === '647'
@@ -312,8 +384,23 @@ export function loadUserCollections(): UserCollection[] {
   return list
 }
 
-export function saveUserCollections(list: UserCollection[]) {
+export function saveUserCollections(list: UserCollection[], opts?: { silent?: boolean }) {
+  if (!opts?.silent) {
+    const prev = loadUserCollections()
+    const nextIds = new Set(list.map((c) => c.id))
+    const deleted = loadDeletedCollectionIds()
+    let changedDel = false
+    const now = Date.now()
+    for (const c of prev) {
+      if (!nextIds.has(c.id)) {
+        deleted[c.id] = now
+        changedDel = true
+      }
+    }
+    if (changedDel) saveDeletedCollectionIds(deleted)
+  }
   localStorage.setItem(KEYS.userCollections, JSON.stringify(list))
+  if (!opts?.silent) learningDataChanged()
 }
 
 export function loadCustomZones(): CustomReadingZone[] {
@@ -334,14 +421,46 @@ export function loadCustomZones(): CustomReadingZone[] {
     }))
 }
 
-export function saveCustomZones(list: CustomReadingZone[]) {
+export function saveCustomZones(list: CustomReadingZone[], opts?: { silent?: boolean }) {
+  if (!opts?.silent) {
+    const prev = loadCustomZones()
+    const nextIds = new Set(list.map((z) => z.id))
+    const deleted = loadDeletedZoneIds()
+    let changedDel = false
+    const now = Date.now()
+    for (const z of prev) {
+      if (!nextIds.has(z.id)) {
+        deleted[z.id] = now
+        changedDel = true
+      }
+    }
+    if (changedDel) saveDeletedZoneIds(deleted)
+  }
   localStorage.setItem(KEYS.customZones, JSON.stringify(list))
+  if (!opts?.silent) learningDataChanged()
 }
 
 /* ---------- 图书自由归类覆写 & 删除/恢复管理 ---------- */
+const BOOK_OVERRIDES_UPDATED_KEY = 'lumen_book_overrides_updated_v1'
+const DELETED_BOOKS_UPDATED_KEY = 'lumen_deleted_books_updated_v1'
+
 export function loadBookOverrides(): Record<string, BookOverride> {
   const raw = safeParseRaw<Record<string, BookOverride>>(localStorage.getItem(KEYS.bookOverrides), {})
   return raw && typeof raw === 'object' ? raw : {}
+}
+
+export function loadBookOverridesUpdatedAt(): number {
+  const n = Number(localStorage.getItem(BOOK_OVERRIDES_UPDATED_KEY) || '0')
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+export function saveBookOverridesMap(
+  map: Record<string, BookOverride>,
+  opts?: { updatedAt?: number; silent?: boolean }
+) {
+  localStorage.setItem(KEYS.bookOverrides, JSON.stringify(map))
+  localStorage.setItem(BOOK_OVERRIDES_UPDATED_KEY, String(opts?.updatedAt ?? Date.now()))
+  if (!opts?.silent) learningDataChanged()
 }
 
 export function saveBookOverride(bookId: string, patch: BookOverride) {
@@ -351,19 +470,20 @@ export function saveBookOverride(bookId: string, patch: BookOverride) {
   if (!merged.lang) delete merged.lang
   if (!merged.title) delete merged.title
   if (!merged.author) delete merged.author
+  if (merged.exclusiveZoneId === '') delete merged.exclusiveZoneId
   if (Object.keys(merged).length === 0) {
     delete all[bookId]
   } else {
     all[bookId] = merged
   }
-  localStorage.setItem(KEYS.bookOverrides, JSON.stringify(all))
+  saveBookOverridesMap(all)
 }
 
 export function clearBookOverride(bookId: string) {
   const all = loadBookOverrides()
   if (bookId in all) {
     delete all[bookId]
-    localStorage.setItem(KEYS.bookOverrides, JSON.stringify(all))
+    saveBookOverridesMap(all)
   }
 }
 
@@ -372,18 +492,27 @@ export function loadDeletedBookIds(): string[] {
   return Array.isArray(raw) ? Array.from(new Set(raw.filter((x) => typeof x === 'string'))) : []
 }
 
+export function loadDeletedBookIdsUpdatedAt(): number {
+  const n = Number(localStorage.getItem(DELETED_BOOKS_UPDATED_KEY) || '0')
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+export function saveDeletedBookIdsList(ids: string[], opts?: { updatedAt?: number; silent?: boolean }) {
+  localStorage.setItem(KEYS.deletedBooks, JSON.stringify(Array.from(new Set(ids))))
+  localStorage.setItem(DELETED_BOOKS_UPDATED_KEY, String(opts?.updatedAt ?? Date.now()))
+  if (!opts?.silent) learningDataChanged()
+}
+
 export function addDeletedBookId(bookId: string) {
-  const next = Array.from(new Set([...loadDeletedBookIds(), bookId]))
-  localStorage.setItem(KEYS.deletedBooks, JSON.stringify(next))
+  saveDeletedBookIdsList([...loadDeletedBookIds(), bookId])
 }
 
 export function restoreDeletedBookId(bookId: string) {
-  const next = loadDeletedBookIds().filter((id) => id !== bookId)
-  localStorage.setItem(KEYS.deletedBooks, JSON.stringify(next))
+  saveDeletedBookIdsList(loadDeletedBookIds().filter((id) => id !== bookId))
 }
 
 export function restoreAllDeletedBooks() {
-  localStorage.setItem(KEYS.deletedBooks, JSON.stringify([]))
+  saveDeletedBookIdsList([])
 }
 
 export function loadStats(): StudyStats {
@@ -393,6 +522,10 @@ export function loadStats(): StudyStats {
     dailyMap: {},
     booksOpened: [],
   })
+}
+
+export function saveStats(stats: StudyStats) {
+  localStorage.setItem(KEYS.stats, JSON.stringify(stats))
 }
 
 export function recordStudySeconds(kind: 'read' | 'listen', seconds: number, bookId?: string) {
@@ -437,16 +570,22 @@ export interface StoredCustomBook {
 
 export async function saveCustomBook(book: StoredCustomBook): Promise<void> {
   const db = await openDb()
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite')
-    tx.objectStore(STORE_NAME).put(book)
-    tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error)
-  })
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite')
+      tx.objectStore(STORE_NAME).put(book)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error || new Error('保存导入书籍事务中断'))
+    })
+  } finally {
+    db.close()
+  }
   const list = loadCustomBooksCatalog().filter((b) => b.id !== book.id)
   const { chapters: _omit, ...catItem } = book.meta
   list.unshift(catItem)
   localStorage.setItem(KEYS.customBooksMeta, JSON.stringify(list))
+  learningDataChanged()
 }
 
 export function loadCustomBooksCatalog(): BookCatalogItem[] {
@@ -455,12 +594,16 @@ export function loadCustomBooksCatalog(): BookCatalogItem[] {
 
 export async function loadCustomBook(id: string): Promise<StoredCustomBook | null> {
   const db = await openDb()
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly')
-    const req = tx.objectStore(STORE_NAME).get(id)
-    req.onsuccess = () => resolve((req.result as StoredCustomBook) || null)
-    req.onerror = () => reject(req.error)
-  })
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly')
+      const req = tx.objectStore(STORE_NAME).get(id)
+      req.onsuccess = () => resolve((req.result as StoredCustomBook) || null)
+      req.onerror = () => reject(req.error)
+    })
+  } finally {
+    db.close()
+  }
 }
 
 export async function updateCustomBookMeta(id: string, patch: BookOverride): Promise<void> {
@@ -472,6 +615,9 @@ export async function updateCustomBookMeta(id: string, patch: BookOverride): Pro
       ...(patch.lang ? { lang: patch.lang } : {}),
       ...(patch.title ? { title: patch.title } : {}),
       ...(patch.author ? { author: patch.author } : {}),
+      ...(patch.exclusiveZoneId !== undefined
+        ? { exclusiveZoneId: patch.exclusiveZoneId || undefined }
+        : {}),
     }
     await saveCustomBook({ ...existing, meta: nextMeta })
     return
@@ -484,37 +630,59 @@ export async function updateCustomBookMeta(id: string, patch: BookOverride): Pro
           ...(patch.lang ? { lang: patch.lang } : {}),
           ...(patch.title ? { title: patch.title } : {}),
           ...(patch.author ? { author: patch.author } : {}),
+          ...(patch.exclusiveZoneId !== undefined
+            ? { exclusiveZoneId: patch.exclusiveZoneId || undefined }
+            : {}),
         }
       : b
   )
   localStorage.setItem(KEYS.customBooksMeta, JSON.stringify(list))
+  learningDataChanged()
 }
 
 export async function deleteCustomBook(id: string): Promise<void> {
   const db = await openDb()
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite')
-    tx.objectStore(STORE_NAME).delete(id)
-    tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error)
-  })
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite')
+      tx.objectStore(STORE_NAME).delete(id)
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error || new Error('删除导入书籍事务中断'))
+    })
+  } finally {
+    db.close()
+  }
   const list = loadCustomBooksCatalog().filter((b) => b.id !== id)
   localStorage.setItem(KEYS.customBooksMeta, JSON.stringify(list))
+  learningDataChanged()
 }
 
-/* ---------- 跨端全量学习档案备份与恢复（Windows <-> Android 同步） ---------- */
-export function exportFullBackupJson(): string {
+/* ---------- 跨端全量学习档案备份与恢复（本地 JSON / WebDAV 云端备份共用） ---------- */
+export function exportFullBackupJson(options?: { includeSecrets?: boolean }): string {
+  const includeSecrets = options?.includeSecrets !== false
+  const rawRadio = loadRadioSettings()
+  const rawTrans = loadTranslationSettings()
+  const rawAi = loadAiSettings()
+
+  const radioSettings = includeSecrets ? rawRadio : { ...rawRadio, azureKey: '' }
+  const translationSettings = includeSecrets
+    ? rawTrans
+    : { ...rawTrans, azureKey: '', googleApiKey: '', deeplApiKey: '' }
+  const aiSettings = includeSecrets ? rawAi : { ...rawAi, apiKey: '' }
+
   const payload = {
     app: '哲启明思',
-    appVersion: '1.3',
-    buildDate: '2026.11.29',
+    appVersion: APP_VERSION_LABEL,
+    buildDate: APP_BUILD_DATE,
     schemaVersion: 4,
+    secretsStripped: !includeSecrets,
     exportedAt: new Date().toISOString(),
     uiLang: getUiLang(),
     readerSettings: loadReaderSettings(),
-    radioSettings: loadRadioSettings(),
-    translationSettings: loadTranslationSettings(),
-    aiSettings: loadAiSettings(),
+    radioSettings,
+    translationSettings,
+    aiSettings,
     radioCheckpoint: loadRadioCheckpoint(),
     radioBookProgress: loadAllRadioBookProgress(),
     progress: loadAllProgress(),
@@ -541,37 +709,64 @@ export function importFullBackupJson(rawText: string): {
     throw new Error('无效的备份文件格式')
   }
 
-  // 智能合并进度（保留最新时间戳）
+  // 智能合并进度（保留最新时间戳；时间相同时优先保留含段落锚点的记录）
   if (data.progress && typeof data.progress === 'object') {
     const cur = loadAllProgress()
     for (const [bid, p] of Object.entries<any>(data.progress)) {
-      if (!cur[bid] || (p?.updatedAt || 0) >= (cur[bid].updatedAt || 0)) {
-        cur[bid] = p
+      if (!p || typeof p !== 'object' || typeof p.chapterIndex !== 'number') continue
+      const existing = cur[bid]
+      const incomingAt = Number(p.updatedAt) || 0
+      const existingAt = existing?.updatedAt || 0
+      const shouldReplace =
+        !existing ||
+        incomingAt > existingAt ||
+        (incomingAt === existingAt && Boolean(p.anchor) && !existing.anchor)
+      if (shouldReplace) {
+        cur[bid] = {
+          bookId: typeof p.bookId === 'string' && p.bookId ? p.bookId : bid,
+          chapterIndex: p.chapterIndex,
+          blockIndex: typeof p.blockIndex === 'number' ? p.blockIndex : 0,
+          scrollRatio: typeof p.scrollRatio === 'number' ? p.scrollRatio : 0,
+          ...(p.anchor && typeof p.anchor === 'object' ? { anchor: p.anchor } : {}),
+          updatedAt: incomingAt || Date.now(),
+        }
       }
     }
     localStorage.setItem(KEYS.progress, JSON.stringify(cur))
   }
 
-  // 智能合并划线与批注（按 id 去重）
+  // 智能合并划线与批注（按 id 去重，保留更新时间较新的版本）
   let hlCount = 0
   if (Array.isArray(data.highlights)) {
     const cur = loadHighlights()
     const map = new Map<string, HighlightItem>(cur.map((h) => [h.id, h]))
     for (const h of data.highlights) {
-      if (h?.id && h?.bookId) map.set(h.id, h)
+      if (!h?.id || !h?.bookId) continue
+      const existing = map.get(h.id)
+      const incomingAt = Number(h.updatedAt || h.createdAt) || 0
+      const existingAt = Number(existing?.updatedAt || existing?.createdAt) || 0
+      if (!existing || incomingAt >= existingAt) {
+        map.set(h.id, h)
+      }
     }
     const merged = Array.from(map.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
     saveHighlights(merged)
     hlCount = merged.length
   }
 
-  // 智能合并书签
+  // 智能合并书签（按 id 去重，保留更新时间较新的版本）
   let bmCount = 0
   if (Array.isArray(data.bookmarks)) {
     const cur = loadBookmarks()
     const map = new Map<string, BookmarkItem>(cur.map((b) => [b.id, b]))
     for (const b of data.bookmarks) {
-      if (b?.id && b?.bookId) map.set(b.id, b)
+      if (!b?.id || !b?.bookId) continue
+      const existing = map.get(b.id)
+      const incomingAt = Number(b.updatedAt || b.createdAt) || 0
+      const existingAt = Number(existing?.updatedAt || existing?.createdAt) || 0
+      if (!existing || incomingAt >= existingAt) {
+        map.set(b.id, b)
+      }
     }
     const merged = Array.from(map.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
     saveBookmarks(merged)
@@ -672,13 +867,30 @@ export function importFullBackupJson(rawText: string): {
     saveReaderSettings({ ...loadReaderSettings(), ...data.readerSettings })
   }
   if (data.radioSettings && typeof data.radioSettings === 'object') {
-    saveRadioSettings({ ...loadRadioSettings(), ...data.radioSettings })
+    const cur = loadRadioSettings()
+    const merged = { ...cur, ...data.radioSettings }
+    if (data.secretsStripped && !data.radioSettings.azureKey && cur.azureKey) {
+      merged.azureKey = cur.azureKey
+    }
+    saveRadioSettings(merged)
   }
   if (data.translationSettings && typeof data.translationSettings === 'object') {
-    saveTranslationSettings({ ...loadTranslationSettings(), ...data.translationSettings })
+    const cur = loadTranslationSettings()
+    const merged = { ...cur, ...data.translationSettings }
+    if (data.secretsStripped) {
+      if (!data.translationSettings.azureKey && cur.azureKey) merged.azureKey = cur.azureKey
+      if (!data.translationSettings.googleApiKey && cur.googleApiKey) merged.googleApiKey = cur.googleApiKey
+      if (!data.translationSettings.deeplApiKey && cur.deeplApiKey) merged.deeplApiKey = cur.deeplApiKey
+    }
+    saveTranslationSettings(merged)
   }
   if (data.aiSettings && typeof data.aiSettings === 'object') {
-    saveAiSettings({ ...loadAiSettings(), ...data.aiSettings })
+    const cur = loadAiSettings()
+    const merged = { ...cur, ...data.aiSettings }
+    if (data.secretsStripped && !data.aiSettings.apiKey && cur.apiKey) {
+      merged.apiKey = cur.apiKey
+    }
+    saveAiSettings(merged)
   }
   if (data.radioBookProgress && typeof data.radioBookProgress === 'object') {
     const cur = loadAllRadioBookProgress()
@@ -713,6 +925,8 @@ export function importFullBackupJson(rawText: string): {
     }
     localStorage.setItem(KEYS.stats, JSON.stringify(mergedStats))
   }
+
+  learningDataChanged()
 
   return {
     highlights: hlCount,

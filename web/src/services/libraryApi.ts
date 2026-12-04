@@ -11,6 +11,7 @@ import type {
   SearchIndexItem,
 } from '../types'
 import { getLibraryBase } from './platform'
+import { computeCustomBookSyncKey } from './readingAnchor'
 import {
   addDeletedBookId,
   clearBookOverride,
@@ -187,6 +188,9 @@ function applyBookOverride<T extends BookCatalogItem>(
     ...(ov.lang ? { lang: ov.lang } : {}),
     ...(ov.title ? { title: ov.title } : {}),
     ...(ov.author ? { author: ov.author } : {}),
+    ...(ov.exclusiveZoneId !== undefined
+      ? { exclusiveZoneId: ov.exclusiveZoneId || undefined }
+      : {}),
   }
 }
 
@@ -557,6 +561,7 @@ export interface ImportBookOptions {
   author?: string
   category?: string
   lang?: BookLang
+  exclusiveZoneId?: string
 }
 
 function inferStationAndPalette(category: string): { station: BookCatalogItem['station']; palette: string } {
@@ -632,6 +637,40 @@ export async function importLocalTextBook(
     }
   })
 
+  const syncKey = await computeCustomBookSyncKey(chapters)
+
+  // 若书库中已存在完全相同正文的自导书，自动复用原书 ID，避免重复占满书架并保留既有批注与进度
+  const existingCat = loadCustomBooksCatalog().find((b) => b.syncKey && b.syncKey === syncKey)
+  if (existingCat) {
+    const existingStored = await loadCustomBook(existingCat.id)
+    if (existingStored) {
+      const nextExclusive =
+        options?.exclusiveZoneId !== undefined
+          ? options.exclusiveZoneId || undefined
+          : existingStored.meta.exclusiveZoneId
+      const nextLang = options?.lang || existingStored.meta.lang
+      const nextCategory = options?.category?.trim() || existingStored.meta.category
+      if (
+        nextExclusive !== existingStored.meta.exclusiveZoneId ||
+        nextLang !== existingStored.meta.lang ||
+        nextCategory !== existingStored.meta.category
+      ) {
+        const updatedMeta: BookMeta = {
+          ...existingStored.meta,
+          lang: nextLang,
+          category: nextCategory,
+          exclusiveZoneId: nextExclusive,
+        }
+        await saveCustomBook({ ...existingStored, meta: updatedMeta })
+        bookMetaCache.set(existingCat.id, updatedMeta)
+        const { chapters: _omit, ...updatedCat } = updatedMeta
+        return updatedCat
+      }
+      bookMetaCache.set(existingCat.id, existingStored.meta)
+      return existingCat
+    }
+  }
+
   const firstPara = chapters[0]?.blocks.find((b) => b.type === 'paragraph')?.speakText || '用户导入的私人藏书。'
   const sampleText = content.slice(0, 6000)
   const cjkCount = (sampleText.match(/[\u4e00-\u9fff]/g) || []).length
@@ -654,6 +693,7 @@ export async function importLocalTextBook(
     lang: finalLang,
     station,
     sourceFormat: fileName.endsWith('.txt') ? 'txt' : 'md',
+    syncKey,
     charCount: totalChars,
     wordCount,
     chapterCount: chapters.length,
@@ -664,6 +704,7 @@ export async function importLocalTextBook(
     monogram: (cleanTitle.match(/[A-Za-z\u4e00-\u9fff]/)?.[0] || '书').toUpperCase(),
     excerpt: firstPara.slice(0, 140),
     isCustom: true,
+    ...(options?.exclusiveZoneId ? { exclusiveZoneId: options.exclusiveZoneId } : {}),
     chapters: chapters.map((c, idx) => ({
       index: idx,
       chunk: 0,
@@ -680,4 +721,71 @@ export async function importLocalTextBook(
   bookMetaCache.set(id, meta)
   const { chapters: _omit, ...catItem } = meta
   return catItem
+}
+
+/** 接收远端自导书归档时，经校验后由原始纯文本块安全重建本地图书 HTML（绝不信任远端 HTML） */
+export async function restoreSyncedBook(
+  archive: import('./readingAnchor').BookArchive,
+  descriptor: { key: string; title: string; author: string; category: string; lang: 'zh' | 'en'; hash?: string }
+): Promise<BookCatalogItem> {
+  // 若本地已存在相同 syncKey 的图书，直接复用原书 ID 以保留旧批注与书签
+  const existing = loadCustomBooksCatalog().find((b) => b.syncKey && b.syncKey === descriptor.key)
+  if (existing) {
+    const storedExisting = await loadCustomBook(existing.id)
+    if (storedExisting) {
+      bookMetaCache.set(existing.id, storedExisting.meta)
+      return existing
+    }
+  }
+
+  const id = 'custom_sync_' + (descriptor.hash || Date.now().toString(36))
+  const chapters: ChapterContent[] = archive.chapters.map((chapter, index) => ({
+    bookId: id,
+    chapterIndex: index,
+    title: chapter.title,
+    level: chapter.level,
+    blocks: hydrateBlocks(chapter.blocks, index),
+  }))
+  const charCount = chapters.reduce((total, ch) => total + ch.blocks.reduce((n, b) => n + b.text.length, 0), 0)
+  const wordCount =
+    descriptor.lang === 'en'
+      ? chapters.reduce(
+          (acc, ch) => acc + ch.blocks.reduce((s, b) => s + (b.text.trim() ? b.text.trim().split(/\s+/).length : 0), 0),
+          0
+        )
+      : charCount
+  const { station, palette } = inferStationAndPalette(descriptor.category)
+  const meta: BookMeta = {
+    id,
+    title: descriptor.title,
+    author: descriptor.author,
+    category: descriptor.category,
+    lang: descriptor.lang,
+    station,
+    sourceFormat: 'sync',
+    syncKey: descriptor.key,
+    isCustom: true,
+    charCount,
+    wordCount,
+    chapterCount: chapters.length,
+    chunkCount: 1,
+    estReadMin: Math.max(1, Math.round(descriptor.lang === 'en' ? wordCount / 220 : charCount / 420)),
+    estListenMin: Math.max(1, Math.round(descriptor.lang === 'en' ? wordCount / 150 : charCount / 230)),
+    coverPalette: palette,
+    monogram: (descriptor.title.match(/[A-Za-z\u4e00-\u9fff]/)?.[0] || descriptor.title.slice(0, 1) || '书').toUpperCase(),
+    excerpt: chapters[0]?.blocks[0]?.speakText.slice(0, 140) || '',
+    chapters: chapters.map((ch) => ({
+      index: ch.chapterIndex,
+      chunk: 0,
+      title: ch.title,
+      level: ch.level,
+      charCount: ch.blocks.reduce((n, b) => n + b.text.length, 0),
+      blockCount: ch.blocks.length,
+      preview: ch.blocks[0]?.speakText.slice(0, 90) || '',
+    })),
+  }
+  await saveCustomBook({ id, meta, chapters })
+  bookMetaCache.set(id, meta)
+  const { chapters: _chapters, ...catalogItem } = meta
+  return catalogItem
 }

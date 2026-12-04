@@ -74,7 +74,7 @@ interface RadioStudioViewProps {
   favorites: string[]
   userCollections: UserCollection[]
   customZones: CustomReadingZone[]
-  radio: RadioState
+  radio?: RadioState
   radioSettings: RadioSettings
   onUpdateRadioSettings: (partial: Partial<RadioSettings>) => void
   queue: RadioQueueItem[]
@@ -136,7 +136,7 @@ export const RadioStudioView: React.FC<RadioStudioViewProps> = ({
   favorites,
   userCollections,
   customZones,
-  radio,
+  radio: radioProp,
   radioSettings,
   onUpdateRadioSettings,
   queue,
@@ -149,6 +149,16 @@ export const RadioStudioView: React.FC<RadioStudioViewProps> = ({
   onSaveHighlight,
   onCancelRadio,
 }) => {
+  const [liveRadio, setLiveRadio] = useState<RadioState>(() => radioProp || radioEngine.getState())
+  useEffect(() => {
+    if (radioProp) {
+      setLiveRadio(radioProp)
+      return
+    }
+    setLiveRadio(radioEngine.getState())
+    return radioEngine.subscribe(setLiveRadio)
+  }, [radioProp])
+  const radio = radioProp || liveRadio
   const [uiLang] = useUiLang()
   // 桌面端右侧演播室标签
   const [studioTab, setStudioTab] = useState<'teleprompter' | 'voices' | 'mixer' | 'queue'>('teleprompter')
@@ -258,8 +268,20 @@ export const RadioStudioView: React.FC<RadioStudioViewProps> = ({
 
   const bookMap = useMemo(() => new Map(books.map((b) => [b.id, b])), [books])
   const favoriteSet = useMemo(() => new Set(favorites), [favorites])
-  const zhBooks = useMemo(() => books.filter((b) => b.lang !== 'en'), [books])
-  const enBooks = useMemo(() => books.filter((b) => b.lang === 'en'), [books])
+  const customZoneBookIdSet = useMemo(() => {
+    const s = new Set<string>()
+    for (const z of customZones) {
+      for (const id of z.bookIds) s.add(id)
+    }
+    return s
+  }, [customZones])
+  const validCustomZoneIdSet = useMemo(() => new Set(customZones.map((z) => z.id)), [customZones])
+  const isExclusiveToCustomZone = (b: BookCatalogItem) =>
+    Boolean(b.exclusiveZoneId && validCustomZoneIdSet.has(b.exclusiveZoneId)) ||
+    Boolean(b.isCustom && !b.exclusiveZoneId && b.category === '我的导入书架' && customZoneBookIdSet.has(b.id))
+
+  const zhBooks = useMemo(() => books.filter((b) => !isExclusiveToCustomZone(b) && b.lang !== 'en'), [books, customZoneBookIdSet, validCustomZoneIdSet])
+  const enBooks = useMemo(() => books.filter((b) => !isExclusiveToCustomZone(b) && b.lang === 'en'), [books, customZoneBookIdSet, validCustomZoneIdSet])
 
   const activeProgramCustomZone = useMemo(
     () => (programZoneId !== 'zh' && programZoneId !== 'en' ? customZones.find((z) => z.id === programZoneId) || null : null),
@@ -269,7 +291,7 @@ export const RadioStudioView: React.FC<RadioStudioViewProps> = ({
   const programZoneBooks = useMemo(() => {
     if (activeProgramCustomZone) {
       const idSet = new Set(activeProgramCustomZone.bookIds)
-      return books.filter((b) => idSet.has(b.id))
+      return books.filter((b) => idSet.has(b.id) || b.exclusiveZoneId === activeProgramCustomZone.id)
     }
     return programZoneId === 'en' ? enBooks : zhBooks
   }, [activeProgramCustomZone, programZoneId, books, enBooks, zhBooks])
@@ -1802,7 +1824,7 @@ export const RadioStudioView: React.FC<RadioStudioViewProps> = ({
         />
 
         {/* 1. 顶部横滑 FM 主题频道胶囊条 */}
-        <div className="shrink-0 px-3.5 pt-3 pb-2 flex items-center gap-2 z-10">
+        <div className="shrink-0 px-3.5 pt-[calc(0.75rem+env(safe-area-inset-top,0px))] pb-2 flex items-center gap-2 z-10">
           <div className="flex-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
             {RADIO_STATIONS.map((st) => {
               const active = st.id === radio.stationId

@@ -5,22 +5,121 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#F7F3EB" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <title>哲启明思 v1.3 (2026.11.29) · 哲学典藏阅读与电台</title>
+    <title>哲启明思 v1.4 beta版 (2026.12.03) · 哲学典藏阅读与电台</title>
+    <style>
+      html, body, #root {
+        margin: 0;
+        padding: 0;
+        height: 100%;
+        width: 100%;
+      }
+      #boot-splash {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        user-select: none;
+        -webkit-app-region: drag;
+        animation: bootFadeIn 180ms ease-out both;
+      }
+      .boot-android #boot-splash {
+        display: none;
+      }
+      .boot-seal {
+        width: 58px;
+        height: 58px;
+        border-radius: 16px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', SimSun, Georgia, serif;
+        font-size: 28px;
+        font-weight: 700;
+        color: #ffffff;
+        background: linear-gradient(145deg, #26805E, #144B37);
+        box-shadow: 0 10px 28px rgba(20, 75, 55, 0.24);
+        animation: bootPulse 1.6s ease-in-out infinite;
+      }
+      .boot-title {
+        font-family: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', SimSun, Georgia, serif;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: 0.16em;
+        padding-left: 0.16em;
+      }
+      .boot-sub {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 10.5px;
+        letter-spacing: 0.28em;
+        padding-left: 0.28em;
+        opacity: 0.58;
+        margin-top: -6px;
+      }
+      .boot-bar {
+        width: 112px;
+        height: 2.5px;
+        border-radius: 999px;
+        overflow: hidden;
+        background: rgba(38, 128, 94, 0.18);
+        margin-top: 6px;
+      }
+      .boot-bar-fill {
+        width: 46%;
+        height: 100%;
+        border-radius: 999px;
+        background: #26805E;
+        animation: bootSlide 1.05s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      @keyframes bootFadeIn {
+        from { opacity: 0; transform: scale(0.985); }
+        to { opacity: 1; transform: scale(1); }
+      }
+      @keyframes bootPulse {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.035); }
+      }
+      @keyframes bootSlide {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(260%); }
+      }
+    </style>
     <script>
       (function () {
         try {
+          var root = document.documentElement;
+          if (window.AndroidBridge) {
+            root.classList.add('boot-android');
+          }
           var raw = localStorage.getItem('lumen_reader_settings_v1');
-          var theme = raw ? (JSON.parse(raw).theme || 'paper') : 'paper';
+          var parsed = raw ? JSON.parse(raw) : {};
+          var prefLight = parsed.preferredLightTheme;
+          if (prefLight !== 'paper' && prefLight !== 'sepia' && prefLight !== 'sage') {
+            prefLight = (parsed.theme === 'sepia' || parsed.theme === 'sage') ? parsed.theme : 'paper';
+          }
+          var sysDark = false;
+          try {
+            if (window.AndroidBridge && typeof window.AndroidBridge.isSystemDarkMode === 'function') {
+              sysDark = Boolean(window.AndroidBridge.isSystemDarkMode());
+            } else if (window.matchMedia) {
+              sysDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+            }
+          } catch (e) {}
+          var theme = parsed.followSystemTheme ? (sysDark ? 'night' : prefLight) : (parsed.theme || 'paper');
+          var oled = Boolean(parsed.oledPureBlack && theme === 'night');
           var map = {
             paper: ['#F7F3EB', '#231F1B'],
             sepia: ['#ECE1CB', '#2C2319'],
-            night: ['#121418', '#E5DFD3'],
+            night: [oled ? '#000000' : '#121418', '#E5DFD3'],
             sage: ['#CDDCD1', '#15241C']
           };
           var cfg = map[theme] || map.paper;
           if (!map[theme]) theme = 'paper';
-          var root = document.documentElement;
           root.setAttribute('data-theme', theme);
+          if (oled) root.setAttribute('data-oled', 'true');
+          else root.removeAttribute('data-oled');
           root.style.backgroundColor = cfg[0];
           root.style.color = cfg[1];
           var meta = document.querySelector('meta[name="theme-color"]');
@@ -30,7 +129,14 @@
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot-splash" aria-hidden="true">
+        <div class="boot-seal">哲</div>
+        <div class="boot-title">哲启明思</div>
+        <div class="boot-sub">PHILO FM</div>
+        <div class="boot-bar"><div class="boot-bar-fill"></div></div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
