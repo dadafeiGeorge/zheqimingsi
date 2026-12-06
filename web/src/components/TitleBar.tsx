@@ -112,14 +112,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         backdropFilter: 'blur(16px)',
       }}
     >
-      <div className="h-11 md:h-13 px-3 md:px-5 flex items-center justify-between gap-2">
+      <div className="h-11 md:h-13 px-3 md:px-5 flex items-center justify-between gap-2 md:grid md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:justify-normal">
         {/* 品牌徽标 */}
         <div
-          className="flex items-center gap-2.5 titlebar-no-drag"
+          className="flex items-center gap-2.5 min-w-0 md:justify-self-start titlebar-no-drag"
           title={`哲启明思 ${APP_VERSION_FULL}`}
         >
           <div
-            className="w-7 h-7 rounded-lg flex items-center justify-center font-serif font-bold text-sm shadow-sm border border-white/25"
+            className="w-7 h-7 rounded-lg flex items-center justify-center font-serif font-bold text-sm shadow-sm border border-white/25 shrink-0"
             style={{
               background: 'linear-gradient(145deg, #26805E, #144B37)',
               color: '#FFFFFF',
@@ -127,17 +127,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           >
             哲
           </div>
-          <div className="leading-tight">
-            <div className="font-serif font-bold text-[15px] tracking-wider flex items-center gap-1.5">
-              <span>哲启明思</span>
+          <div className="leading-tight min-w-0">
+            <div className="font-serif font-bold text-[15px] tracking-wider flex items-center gap-1.5 min-w-0">
+              <span className="shrink-0">哲启明思</span>
               <span
-                className="hidden sm:inline text-[10px] font-mono tracking-[0.18em] px-1.5 py-0.5 rounded"
+                className="hidden sm:inline md:hidden lg:inline shrink-0 text-[10px] font-mono tracking-[0.18em] px-1.5 py-0.5 rounded"
                 style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
               >
                 PHILO FM
               </span>
               <span
-                className="hidden lg:inline text-[10px] font-mono opacity-65"
+                className="hidden xl:inline truncate text-[10px] font-mono opacity-65"
                 style={{ color: 'var(--text-muted)' }}
               >
                 {APP_VERSION_LABEL}
@@ -148,7 +148,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         {/* 桌面端居中导航胶囊 */}
         <nav
-          className="hidden md:flex items-center p-1 rounded-full border titlebar-no-drag"
+          className="hidden md:flex md:justify-self-center shrink-0 items-center p-1 rounded-full border titlebar-no-drag"
           style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
         >
           {navItems.map((item) => {
@@ -159,7 +159,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 key={item.id}
                 onClick={() => !disabled && onSelectTab(item.id)}
                 disabled={disabled}
-                className={`relative px-3.5 py-1.5 rounded-full text-xs font-medium flex items-center gap-1.5 transition-all duration-200 ${
+                className={`relative px-2 lg:px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap flex items-center gap-1.5 transition-all duration-200 ${
                   disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
                 }`}
                 style={
@@ -186,7 +186,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </nav>
 
         {/* 右侧控制区 */}
-        <div className="flex items-center gap-1.5 titlebar-no-drag">
+        <div className="flex items-center gap-1.5 shrink-0 md:justify-self-end titlebar-no-drag">
           <div className="relative" ref={themeMenuRef}>
             <button
               onClick={() => {
