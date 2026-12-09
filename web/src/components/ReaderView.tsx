@@ -1146,9 +1146,11 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
     for (const sp of selectionMenu.spans) {
       const blockHls = chapterHighlightsByBlock.get(sp.blockIndex) || []
       for (const h of blockHls) {
-        const hs = typeof h.startOffset === 'number' ? h.startOffset : 0
-        const he = typeof h.endOffset === 'number' ? h.endOffset : hs + h.text.length
-        if (Math.max(sp.startOffset, hs) < Math.min(sp.endOffset, he)) {
+        if (typeof h.startOffset === 'number' && typeof h.endOffset === 'number') {
+          if (Math.max(sp.startOffset, h.startOffset) < Math.min(sp.endOffset, h.endOffset)) {
+            if (!hits.some((x) => x.id === h.id)) hits.push(h)
+          }
+        } else if (h.text && (sp.text.includes(h.text) || h.text.includes(sp.text))) {
           if (!hits.some((x) => x.id === h.id)) hits.push(h)
         }
       }
@@ -1492,7 +1494,12 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
         out.push(h)
       }
     }
-    return out.sort((a, b) => a.chapterIndex - b.chapterIndex || a.blockIndex - b.blockIndex)
+    return out.sort(
+      (a, b) =>
+        a.chapterIndex - b.chapterIndex ||
+        a.blockIndex - b.blockIndex ||
+        (a.startOffset ?? 0) - (b.startOffset ?? 0)
+    )
   }, [highlights, bookId])
 
   const filteredChapters = useMemo(() => {
@@ -2335,6 +2342,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         ) ? (
                           <div className="mt-4 mb-1.5 flex items-center gap-2 select-none">
                             <span
+                              data-block-content="true"
                               className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[0.84em] font-semibold tracking-wider border"
                               style={{
                                 backgroundColor: 'var(--accent-soft)',
@@ -2351,6 +2359,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                             style={{ borderColor: 'var(--accent)', color: 'var(--text)' }}
                           >
                             <div
+                              data-block-content="true"
                               dangerouslySetInnerHTML={{
                                 __html: isBilingualBook && bilingualView === 'en' && blk.subHtml ? blk.subHtml : renderedHtml,
                               }}
@@ -2366,6 +2375,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                             }`}
                           >
                             <div
+                              data-block-content="true"
                               dangerouslySetInnerHTML={{
                                 __html: isBilingualBook && bilingualView === 'en' && blk.subHtml ? blk.subHtml : renderedHtml,
                               }}
@@ -2377,6 +2387,7 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                         )
                       ) : blk.type === 'quote' ? (
                         <blockquote
+                          data-block-content="true"
                           className={
                             isBiPairMode && isBiEn
                               ? 'bilingual-quote-en'
@@ -2393,16 +2404,18 @@ export const ReaderView: React.FC<ReaderViewProps> = ({
                       ) : blk.type === 'list' ? (
                         <div className="flex items-start gap-2.5 pl-1">
                           <span className="mt-2.5 w-1.5 h-1.5 rounded-full shrink-0 select-none" style={{ backgroundColor: 'var(--accent)' }} />
-                          <span dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+                          <span data-block-content="true" dangerouslySetInnerHTML={{ __html: renderedHtml }} />
                         </div>
                       ) : isFootnotePara ? (
                         <p
+                          data-block-content="true"
                           className="text-[0.88em] leading-relaxed pl-3 border-l-2 text-left"
                           style={{ borderColor: 'var(--border-strong)', color: 'var(--text-secondary)' }}
                           dangerouslySetInnerHTML={{ __html: renderedHtml }}
                         />
                       ) : (
                         <p
+                          data-block-content="true"
                           className={`${settings.justify && !isShortLine && !isBiEn ? 'text-justify' : 'text-left'} ${
                             isBiPairMode && isBiEn
                               ? 'bilingual-en-prose'

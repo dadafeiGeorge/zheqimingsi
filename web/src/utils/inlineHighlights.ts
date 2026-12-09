@@ -29,19 +29,28 @@ export function getMultiBlockSelectionSpans(
     const blockIndex = Number(blockEl.getAttribute('data-block-index'))
     if (!Number.isFinite(blockIndex)) continue
 
-    const subRange = document.createRange()
-    subRange.selectNodeContents(blockEl)
+    const targetEl = blockEl.querySelector<HTMLElement>('[data-block-content="true"]') || blockEl
+    let targetIntersects = false
+    try {
+      targetIntersects = range.intersectsNode(targetEl)
+    } catch {
+      targetIntersects = false
+    }
+    if (!targetIntersects) continue
 
-    // 如果选区起点在当前段落内部，使用精确起点
-    if (blockEl.contains(range.startContainer)) {
+    const subRange = document.createRange()
+    subRange.selectNodeContents(targetEl)
+
+    // 如果选区起点在当前段落正文内部，使用精确起点
+    if (targetEl.contains(range.startContainer)) {
       subRange.setStart(range.startContainer, range.startOffset)
     }
-    // 如果选区终点在当前段落内部，使用精确终点
-    if (blockEl.contains(range.endContainer)) {
+    // 如果选区终点在当前段落正文内部，使用精确终点
+    if (targetEl.contains(range.endContainer)) {
       subRange.setEnd(range.endContainer, range.endOffset)
     }
 
-    const calc = getSelectionOffsetsInBlock(blockEl, subRange)
+    const calc = getSelectionOffsetsInBlock(targetEl, subRange)
     if (calc && calc.text.trim().length > 0 && calc.endOffset > calc.startOffset) {
       spans.push({
         blockIndex,
@@ -571,17 +580,22 @@ export function enhanceFootnotesHtml(rawHtml: string, _footnoteMap: Map<string, 
   return rawHtml
 }
 
+const NON_SOURCE_TEXT_SELECTOR = '.user-hl-note-dot, .bilingual-para-box, .bilingual-heading-sub'
+
 /**
- * 计算选区在指定段落元素内的精确纯文本字符偏移量（自动排除 .user-hl-note-dot 批注圆点字符）
+ * 计算选区在指定段落元素内的精确纯文本字符偏移量
+ * 自动排除 .user-hl-note-dot 批注圆点、平行译文块与双语副标题，
+ * 并通过 Range.comparePoint 精确支持端点落在元素节点/跨段落边界/已有划线边界的场景。
  */
 export function getSelectionOffsetsInBlock(
   blockEl: HTMLElement,
   range: Range
 ): { startOffset: number; endOffset: number; text: string } | null {
-  const walker = document.createTreeWalker(blockEl, NodeFilter.SHOW_TEXT, {
+  const rootEl = blockEl.querySelector<HTMLElement>('[data-block-content="true"]') || blockEl
+  const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement
-      if (parent && parent.closest('.user-hl-note-dot')) {
+      if (parent && parent.closest(NON_SOURCE_TEXT_SELECTOR)) {
         return NodeFilter.FILTER_REJECT
       }
       return NodeFilter.FILTER_ACCEPT
@@ -592,46 +606,64 @@ export function getSelectionOffsetsInBlock(
   let startOffset = -1
   let endOffset = -1
   let collected = ''
+  let compareFailed = false
 
-  let current = walker.nextNode()
+  let current = walker.nextNode() as Text | null
   while (current) {
     const textVal = current.nodeValue || ''
     const len = textVal.length
 
-    if (current === range.startContainer) {
-      startOffset = offset + Math.min(range.startOffset, len)
-    }
-    if (current === range.endContainer) {
-      endOffset = offset + Math.min(range.endOffset, len)
-    }
+    if (len > 0) {
+      let cmpStart = 0
+      let cmpEnd = 0
+      let ok = true
+      try {
+        cmpStart = range.comparePoint(current, 0)
+        cmpEnd = range.comparePoint(current, len)
+      } catch {
+        ok = false
+        compareFailed = true
+      }
 
-    if (startOffset >= 0 && endOffset < 0) {
-      const localStart = current === range.startContainer ? Math.min(range.startOffset, len) : 0
-      collected += textVal.slice(localStart)
-    } else if (startOffset >= 0 && endOffset >= 0 && current === range.endContainer) {
-      const localStart = current === range.startContainer ? Math.min(range.startOffset, len) : 0
-      const localEnd = Math.min(range.endOffset, len)
-      collected += textVal.slice(localStart, localEnd)
-      break
+      if (ok) {
+        if (cmpStart > 0) {
+          break
+        }
+        if (cmpEnd >= 0) {
+          const localStart =
+            current === range.startContainer ? Math.min(Math.max(0, range.startOffset), len) : 0
+          const localEnd =
+            current === range.endContainer ? Math.min(Math.max(0, range.endOffset), len) : len
+          if (localEnd > localStart) {
+            if (startOffset < 0) {
+              startOffset = offset + localStart
+            }
+            endOffset = offset + localEnd
+            collected += textVal.slice(localStart, localEnd)
+          }
+        }
+      }
     }
 
     offset += len
-    current = walker.nextNode()
+    current = walker.nextNode() as Text | null
   }
 
-  // 处理选区端点落在元素节点上的兜底情况
-  if (startOffset < 0 || endOffset <= startOffset) {
+  // 仅在 comparePoint 异常时走纯文本匹配兜底
+  if (compareFailed && (startOffset < 0 || endOffset <= startOffset)) {
     const raw = range.toString().trim()
     if (!raw) return null
-    const fullText = getCleanBlockText(blockEl)
+    const fullText = getCleanBlockText(rootEl)
     const idx = fullText.indexOf(raw)
     if (idx < 0) return null
     return { startOffset: idx, endOffset: idx + raw.length, text: raw }
   }
 
+  if (startOffset < 0 || endOffset <= startOffset) return null
+
   const trimmed = collected.trim()
   if (!trimmed) return null
-  const leadTrim = collected.indexOf(trimmed)
+  const leadTrim = collected.length - collected.trimStart().length
   const finalStart = startOffset + Math.max(0, leadTrim)
   const finalEnd = finalStart + trimmed.length
   return { startOffset: finalStart, endOffset: finalEnd, text: trimmed }
@@ -641,7 +673,7 @@ function getCleanBlockText(el: HTMLElement): string {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       const parent = node.parentElement
-      if (parent && parent.closest('.user-hl-note-dot')) {
+      if (parent && parent.closest(NON_SOURCE_TEXT_SELECTOR)) {
         return NodeFilter.FILTER_REJECT
       }
       return NodeFilter.FILTER_ACCEPT
@@ -656,9 +688,139 @@ function getCleanBlockText(el: HTMLElement): string {
   return out
 }
 
+interface ResolvedHighlightSpan {
+  start: number
+  end: number
+  item: HighlightItem
+  order: number
+}
+
+interface PaintHighlightSegment {
+  start: number
+  end: number
+  item: HighlightItem
+}
+
+/** 在 fullText 中寻找与参考偏移量 refPos 最近的精确匹配下标 */
+function findClosestOccurrence(fullText: string, needle: string, refPos: number): number {
+  if (!needle) return -1
+  let bestIdx = -1
+  let bestDist = Infinity
+  let from = 0
+  while (from <= fullText.length - needle.length) {
+    const idx = fullText.indexOf(needle, from)
+    if (idx < 0) break
+    const dist = Math.abs(idx - refPos)
+    if (dist < bestDist) {
+      bestDist = dist
+      bestIdx = idx
+    }
+    from = idx + 1
+  }
+  return bestIdx
+}
+
+/**
+ * 对同一小区间上的多条重叠高亮进行确定性优先级裁决：
+ * 1) 严格嵌套时保留内层较短高亮（防止大段划线把句内关键词批注吞没）；
+ * 2) 交叉重叠或完全重合时优先显示最新创建/编辑的高亮（updatedAt/createdAt 较新者）。
+ */
+function pickWinningHighlight(covering: ResolvedHighlightSpan[]): ResolvedHighlightSpan {
+  if (covering.length === 1) return covering[0]
+
+  // 先筛出不被其他候选严格包含的“极小区间”（偏序极小元，完全与输入顺序无关）
+  const minimal = covering.filter(
+    (a) =>
+      !covering.some(
+        (b) =>
+          b !== a &&
+          a.start <= b.start &&
+          b.end <= a.end &&
+          b.end - b.start < a.end - a.start
+      )
+  )
+  const pool = minimal.length > 0 ? minimal : covering
+
+  let best = pool[0]
+  for (let i = 1; i < pool.length; i++) {
+    const cand = pool[i]
+    const candTs = cand.item.updatedAt || cand.item.createdAt || 0
+    const bestTs = best.item.updatedAt || best.item.createdAt || 0
+    if (candTs !== bestTs) {
+      if (candTs > bestTs) best = cand
+      continue
+    }
+    const candLen = cand.end - cand.start
+    const bestLen = best.end - best.start
+    if (candLen !== bestLen) {
+      if (candLen < bestLen) best = cand
+      continue
+    }
+    if (cand.item.id > best.item.id || (cand.item.id === best.item.id && cand.order > best.order)) {
+      best = cand
+    }
+  }
+  return best
+}
+
+/**
+ * 将同段落全部划线（支持同段多条、紧邻、部分重叠与嵌套划线）扫描拆分为
+ * 互不重叠的渲染分段 + 每条带批注划线的唯一「注」角标锚点。
+ */
+function buildHighlightPaintPlan(
+  resolved: ResolvedHighlightSpan[]
+): { segments: PaintHighlightSegment[]; dotsByPos: Map<number, HighlightItem[]> } {
+  const pointSet = new Set<number>()
+  for (const r of resolved) {
+    pointSet.add(r.start)
+    pointSet.add(r.end)
+  }
+  const pts = Array.from(pointSet).sort((a, b) => a - b)
+
+  const rawSegments: PaintHighlightSegment[] = []
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i]
+    const b = pts[i + 1]
+    if (b <= a) continue
+    const covering = resolved.filter((r) => r.start <= a && r.end >= b)
+    if (covering.length === 0) continue
+    const winner = pickWinningHighlight(covering)
+    const prev = rawSegments[rawSegments.length - 1]
+    if (prev && prev.end === a && prev.item.id === winner.item.id) {
+      prev.end = b
+    } else {
+      rawSegments.push({ start: a, end: b, item: winner.item })
+    }
+  }
+
+  // 记录每条高亮最后一个可见 <mark> 分段的结束偏移，确保批注圆点紧贴对应高亮末尾且每条仅出现一次
+  const lastVisibleEndById = new Map<string, number>()
+  for (const seg of rawSegments) {
+    lastVisibleEndById.set(seg.item.id, seg.end)
+  }
+
+  const dotsByPos = new Map<number, HighlightItem[]>()
+  const addedDotIds = new Set<string>()
+  const notedOrdered = [...resolved]
+    .filter((r) => Boolean(r.item.note && r.item.note.trim()))
+    .sort((a, b) => a.end - b.end || a.start - b.start || (a.item.createdAt || 0) - (b.item.createdAt || 0))
+
+  for (const r of notedOrdered) {
+    if (addedDotIds.has(r.item.id)) continue
+    addedDotIds.add(r.item.id)
+    const dotPos = lastVisibleEndById.get(r.item.id) ?? r.end
+    const arr = dotsByPos.get(dotPos) || []
+    arr.push(r.item)
+    dotsByPos.set(dotPos, arr)
+  }
+
+  return { segments: rawSegments, dotsByPos }
+}
+
 /**
  * 在保留原有内联 HTML（粗体、斜体、脚注角标）的前提下，
- * 精确地为指定字符区间注入 <mark class="user-hl hl-xxx"> 划线与行内「注」角标。
+ * 精确地为同一段落内的任意多条、相邻、重叠或嵌套划线注入 <mark class="user-hl hl-xxx"> 与行内「注」角标。
+ * 每个 DOM Text 节点仅单次扫描并一次性替换，彻底杜绝多条划线互相覆盖或静默丢失。
  */
 export function applyInlineHighlightsToHtml(
   rawHtml: string,
@@ -674,89 +836,115 @@ export function applyInlineHighlightsToHtml(
   const fullText = container.textContent || ''
   if (!fullText) return rawHtml
 
-  // 解析并规范化所有高亮区间，避免重叠冲突
-  const resolved: Array<{ start: number; end: number; item: HighlightItem }> = []
-  for (const h of highlights) {
-    let s = typeof h.startOffset === 'number' ? h.startOffset : -1
-    let e = typeof h.endOffset === 'number' ? h.endOffset : -1
-    if (s < 0 || e <= s || e > fullText.length) {
-      const idx = h.text ? fullText.indexOf(h.text.slice(0, 60)) : -1
-      if (idx >= 0) {
-        s = idx
-        e = Math.min(fullText.length, idx + h.text.length)
+  // 解析并规范化所有高亮区间（偏移有效但与摘录轻度漂移时自动就近纠偏）
+  const resolved: ResolvedHighlightSpan[] = []
+  for (let idx = 0; idx < highlights.length; idx++) {
+    const h = highlights[idx]
+    let s = typeof h.startOffset === 'number' && Number.isFinite(h.startOffset) ? Math.floor(h.startOffset) : -1
+    let e = typeof h.endOffset === 'number' && Number.isFinite(h.endOffset) ? Math.floor(h.endOffset) : -1
+
+    if (s >= 0 && e > s && e <= fullText.length) {
+      if (h.text && fullText.slice(s, e) !== h.text) {
+        const healed = findClosestOccurrence(fullText, h.text, s)
+        if (healed >= 0) {
+          s = healed
+          e = Math.min(fullText.length, healed + h.text.length)
+        }
+      }
+    } else if (h.text) {
+      let found = fullText.indexOf(h.text)
+      if (found < 0 && h.text.length > 60) {
+        found = fullText.indexOf(h.text.slice(0, 60))
+      }
+      if (found >= 0) {
+        s = found
+        e = Math.min(fullText.length, found + h.text.length)
       }
     }
-    if (s >= 0 && e > s) {
-      resolved.push({ start: s, end: e, item: h })
+
+    s = Math.max(0, Math.min(fullText.length, s))
+    e = Math.max(0, Math.min(fullText.length, e))
+    if (e > s) {
+      resolved.push({ start: s, end: e, item: h, order: idx })
     }
   }
 
   if (resolved.length === 0) return rawHtml
 
-  // 按起始位置升序、非重叠过滤
-  resolved.sort((a, b) => a.start - b.start || b.end - a.end)
-  const nonOverlapping: typeof resolved = []
-  let lastEnd = 0
-  for (const r of resolved) {
-    if (r.start >= lastEnd) {
-      nonOverlapping.push(r)
-      lastEnd = r.end
-    }
-  }
+  const { segments, dotsByPos } = buildHighlightPaintPlan(resolved)
+  if (segments.length === 0 && dotsByPos.size === 0) return rawHtml
 
-  // 收集全部文本节点及其在 fullText 中的全局偏移
+  // 收集全部非空文本节点及其在 fullText 中的全局字符区间
   const textNodes: Array<{ node: Text; start: number; end: number }> = []
   const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT)
   let pos = 0
   let cur = walker.nextNode() as Text | null
   while (cur) {
     const len = (cur.nodeValue || '').length
-    textNodes.push({ node: cur, start: pos, end: pos + len })
-    pos += len
+    if (len > 0) {
+      textNodes.push({ node: cur, start: pos, end: pos + len })
+      pos += len
+    }
     cur = walker.nextNode() as Text | null
   }
 
-  // 从后往前包裹文本节点，避免 DOM 变更影响前面的节点偏移
-  for (let hi = nonOverlapping.length - 1; hi >= 0; hi--) {
-    const { start, end, item } = nonOverlapping[hi]
-    let placedNoteDot = false
+  const allDotPositions = Array.from(dotsByPos.keys()).sort((a, b) => a - b)
 
-    for (let ti = textNodes.length - 1; ti >= 0; ti--) {
-      const tn = textNodes[ti]
-      if (tn.end <= start || tn.start >= end) continue
+  // 对每个 Text 节点仅执行一次左到右片段构建与一次性 replaceChild
+  for (const tn of textNodes) {
+    const overlappingSegs = segments.filter((seg) => seg.end > tn.start && seg.start < tn.end)
+    const nodeDotPositions = allDotPositions.filter((p) => p > tn.start && p <= tn.end)
 
-      const localStart = Math.max(0, start - tn.start)
-      const localEnd = Math.min(tn.end - tn.start, end - tn.start)
-      if (localEnd <= localStart) continue
+    if (overlappingSegs.length === 0 && nodeDotPositions.length === 0) {
+      continue
+    }
 
-      const origText = tn.node.nodeValue || ''
-      const before = origText.slice(0, localStart)
-      const mid = origText.slice(localStart, localEnd)
-      const after = origText.slice(localEnd)
+    const cutSet = new Set<number>([tn.start, tn.end])
+    for (const seg of overlappingSegs) {
+      cutSet.add(Math.max(tn.start, seg.start))
+      cutSet.add(Math.min(tn.end, seg.end))
+    }
+    for (const dp of nodeDotPositions) {
+      cutSet.add(dp)
+    }
+    const cuts = Array.from(cutSet).sort((a, b) => a - b)
 
-      const frag = document.createDocumentFragment()
-      if (before) frag.appendChild(document.createTextNode(before))
+    const origText = tn.node.nodeValue || ''
+    const frag = document.createDocumentFragment()
 
-      const mark = document.createElement('mark')
-      const styleClass = item.style === 'underline' ? 'hl-style-underline' : 'hl-style-highlight'
-      mark.className = `user-hl hl-${item.color} ${styleClass}`
-      mark.setAttribute('data-hl-id', item.id)
-      mark.textContent = mid
-      frag.appendChild(mark)
+    for (let ci = 0; ci < cuts.length - 1; ci++) {
+      const subStart = cuts[ci]
+      const subEnd = cuts[ci + 1]
+      if (subEnd <= subStart) continue
 
-      if (item.note && !placedNoteDot) {
-        const dot = document.createElement('span')
-        dot.className = 'user-hl-note-dot'
-        dot.setAttribute('data-hl-id', item.id)
-        dot.setAttribute('title', `批注：${item.note}`)
-        dot.textContent = '注'
-        frag.appendChild(dot)
-        placedNoteDot = true
+      const slice = origText.slice(subStart - tn.start, subEnd - tn.start)
+      const seg = overlappingSegs.find((s) => s.start <= subStart && s.end >= subEnd)
+
+      if (seg) {
+        const mark = document.createElement('mark')
+        const styleClass = seg.item.style === 'underline' ? 'hl-style-underline' : 'hl-style-highlight'
+        mark.className = `user-hl hl-${seg.item.color} ${styleClass}`
+        mark.setAttribute('data-hl-id', seg.item.id)
+        mark.textContent = slice
+        frag.appendChild(mark)
+      } else {
+        frag.appendChild(document.createTextNode(slice))
       }
 
-      if (after) frag.appendChild(document.createTextNode(after))
-      tn.node.parentNode?.replaceChild(frag, tn.node)
+      const dotsHere = dotsByPos.get(subEnd)
+      if (dotsHere && dotsHere.length > 0) {
+        for (const dotItem of dotsHere) {
+          const dot = document.createElement('span')
+          dot.className = 'user-hl-note-dot'
+          dot.setAttribute('data-hl-id', dotItem.id)
+          dot.setAttribute('title', `批注：${dotItem.note}`)
+          dot.textContent = '注'
+          frag.appendChild(dot)
+        }
+      }
     }
+
+    tn.node.parentNode?.replaceChild(frag, tn.node)
   }
 
   return container.innerHTML

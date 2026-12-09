@@ -673,7 +673,7 @@ export default function App() {
       const map = new Map(prev.map((h) => [h.id, h]))
       const newOnes: HighlightItem[] = []
       for (const raw of incoming) {
-        const item: HighlightItem = { ...raw, updatedAt: raw.updatedAt ?? now }
+        const item: HighlightItem = { ...raw, updatedAt: now }
         if (map.has(item.id)) {
           map.set(item.id, item)
         } else {
